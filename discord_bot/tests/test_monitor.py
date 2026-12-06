@@ -44,7 +44,7 @@ class TestMonitor(unittest.IsolatedAsyncioTestCase):
 
         for sample in samples:
             if isinstance(sample, Exception):
-                responses.append(sample)
+                responses.extend([sample, sample])
             else:
                 responses.extend(sample)
 
@@ -160,6 +160,28 @@ class TestMonitor(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(first_run), 1)
         self.assertEqual(len(second_run), 0)
+
+
+
+    async def test_telemetry_failure_preserves_estop_alert(self):
+        messages = await self.simulate([
+            (gateway(), telemetry()),
+            (gateway(estop=True), FirebaseError("Telemetry failed")),
+        ])
+
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Emergency stop active", messages[0])
+        self.assertIn("/telemetry/latest", messages[0])
+
+    async def test_gateway_failure_preserves_sensor_alert(self):
+        messages = await self.simulate([
+            (gateway(), telemetry()),
+            (FirebaseError("Gateway failed"), telemetry(age=60)),
+        ])
+
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Sensor `robot_main` data is stale", messages[0])
+        self.assertIn("/status/gateway", messages[0])
 
 
 if __name__ == "__main__":

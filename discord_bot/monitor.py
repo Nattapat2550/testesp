@@ -59,20 +59,13 @@ async def monitor_robot(bot, channel_id):
 
             current[key] = abnormal
 
+        
+        failed_paths = []
+
+        # Monitor Gateway independently
         try:
             gateway = await bot.firebase.get(
                 "/status/gateway"
-            )
-
-            telemetry = await bot.firebase.get(
-                "/telemetry/latest"
-            )
-
-            check(
-                "firebase",
-                False,
-                "",
-                "✅ Firebase monitoring restored"
             )
 
             gateway_stale = is_stale(
@@ -86,7 +79,6 @@ async def monitor_robot(bot, channel_id):
                 "✅ Gateway updates resumed"
             )
 
-            # Only evaluate safety flags using fresh data
             if not gateway_stale:
                 estop = gateway.get("estop")
                 obstacle = gateway.get("obstacle")
@@ -107,7 +99,15 @@ async def monitor_robot(bot, channel_id):
                         "✅ Obstacle flag cleared"
                     )
 
-            # Monitor individual sensor nodes
+        except FirebaseError:
+            failed_paths.append("/status/gateway")
+
+        # Monitor telemetry independently
+        try:
+            telemetry = await bot.firebase.get(
+                "/telemetry/latest"
+            )
+
             nodes = (
                 telemetry
                 if isinstance(telemetry, dict)
@@ -130,12 +130,17 @@ async def monitor_robot(bot, channel_id):
                 )
 
         except FirebaseError:
-            check(
-                "firebase",
-                True,
-                "⚠️ Firebase monitoring unavailable",
-                ""
-            )
+            failed_paths.append("/telemetry/latest")
+
+        # Report Firebase connection problems
+        check(
+            "firebase",
+            bool(failed_paths),
+            "⚠️ Firebase monitoring unavailable: "
+            + ", ".join(failed_paths),
+            "✅ Firebase monitoring restored"
+        )
+
 
         try:
             if alerts:
