@@ -1,16 +1,24 @@
-
 import os
 import time
+import asyncio
+from contextlib import suppress
 
 import discord
 from discord import app_commands
 from dotenv import load_dotenv
 
 from firebase import FirebaseClient, FirebaseError
+from monitor import monitor_robot
 
 load_dotenv()
 
 TOKEN = os.getenv("DISCORD_TOKEN")
+ALERT_CHANNEL_ID = int(
+    os.getenv("DISCORD_ALERT_CHANNEL_ID", "0")
+)
+
+if ALERT_CHANNEL_ID <= 0:
+    raise RuntimeError("Missing alert channel ID")
 
 # Based on the existing dashboard's timeout
 GATEWAY_TIMEOUT = 15
@@ -19,12 +27,16 @@ if not TOKEN:
     raise RuntimeError("DISCORD_TOKEN is missing")
 
 
+
 class RobotBot(discord.Client):
     def __init__(self):
-        super().__init__(intents=discord.Intents.default())
+        super().__init__(
+            intents=discord.Intents.default()
+        )
 
         self.tree = app_commands.CommandTree(self)
         self.firebase = FirebaseClient()
+        self.monitor_task = None
 
     async def setup_hook(self):
         await self.firebase.start()
@@ -32,12 +44,23 @@ class RobotBot(discord.Client):
         synced = await self.tree.sync()
         print(f"Synced {len(synced)} commands")
 
+        self.monitor_task = asyncio.create_task(
+            monitor_robot(self, ALERT_CHANNEL_ID)
+        )
+
     async def on_ready(self):
         print(f"Logged in as {self.user}")
 
     async def close(self):
+        if self.monitor_task is not None:
+            self.monitor_task.cancel()
+
+            with suppress(asyncio.CancelledError):
+                await self.monitor_task
+
         await self.firebase.close()
         await super().close()
+
 
 
 bot = RobotBot()
