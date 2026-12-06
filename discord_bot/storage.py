@@ -16,6 +16,12 @@ class AlertStorage:
                         abnormal INTEGER NOT NULL
                     )
                 """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS pending_notifications (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        message TEXT NOT NULL
+                    )
+                """)
 
     def load(self):
         with closing(sqlite3.connect(DB_PATH)) as conn:
@@ -29,7 +35,7 @@ class AlertStorage:
             for key, abnormal in rows
         }
 
-    def save(self, states):
+    def save(self, states, alerts=()):
         with closing(sqlite3.connect(DB_PATH)) as conn:
             with conn:
                 conn.executemany("""
@@ -41,3 +47,19 @@ class AlertStorage:
                     (key, int(value))
                     for key, value in states.items()
                 ])
+                conn.executemany(
+                    "INSERT INTO pending_notifications (message) VALUES (?)",
+                    [(message,) for message in alerts]
+                )
+
+    def pending(self, limit):
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            return conn.execute("""
+                SELECT id, message FROM pending_notifications
+                ORDER BY id LIMIT ?
+            """, (limit,)).fetchall()
+
+    def acknowledge(self, through_id):
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            with conn:
+                conn.execute("DELETE FROM pending_notifications WHERE id <= ?", (through_id,))
