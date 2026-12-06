@@ -274,21 +274,6 @@
     min-height: 18px;
   }
 
-
-  ul#history {
-    list-style: none;
-    margin: 8px 0 0;
-    padding: 0;
-    font-size: 13px;
-  }
-  ul#history:empty { display: none; }
-  ul#history li {
-    padding: 5px 0;
-    border-top: 1px solid var(--border);
-    color: var(--mut);
-    word-break: break-word;
-  }
-
   /* Emergency Stop & Diagnostics */
   .action-bar {
     display: grid;
@@ -312,38 +297,92 @@
   #stop:hover { opacity: 0.92; }
 
   /* Tactile Manual Controls */
-  #manual {
+  .manual-group-label {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--mut);
+    margin: 2px 0 8px;
+  }
+  .pad-drive {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .pad-arm {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
     gap: 8px;
   }
   #manual button {
-    height: 52px;
+    min-height: 54px;
     font-size: 13px;
     font-weight: 600;
     background: var(--surface-sub);
     border: 1px solid var(--border-strong);
     display: flex;
     flex-direction: column;
+    align-items: center;
+    justify-content: center;
     gap: 2px;
-    padding: 6px;
+    padding: 6px 4px;
+    line-height: 1.25;
+  }
+  #manual button .btn-icon {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    line-height: 1;
+    color: var(--mut);
   }
   #manual button:hover {
     border-color: var(--acc);
     color: var(--acc);
     background: var(--surface);
   }
-  /* จัดตำแหน่งปุ่มด้วยลำดับจาก COMMANDS โดยไม่ต้องแก้ JS เดิม */
-  #manual button:nth-child(1) { grid-column: 2 / 4; background: var(--surface); border-width: 1.5px; } /* เดินหน้า */
-  #manual button:nth-child(3) { grid-column: 1 / 3; } /* เลี้ยวซ้าย */
-  #manual button:nth-child(4) { grid-column: 3 / 5; } /* เลี้ยวขวา */
-  #manual button:nth-child(2) { grid-column: 2 / 4; } /* ถอยหลัง */
-  #manual button:nth-child(5),
-  #manual button:nth-child(6),
-  #manual button:nth-child(7),
-  #manual button:nth-child(8) {
-    margin-top: 6px;
+  #manual button:hover .btn-icon { color: var(--acc); }
+  #manual button.pad-center {
+    background: var(--surface);
+    border-width: 1.5px;
   }
+  #manual button.pad-stop {
+    background: var(--bad-bg);
+    color: var(--bad);
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+  #manual button.pad-stop .btn-icon { color: var(--bad); }
+  #manual button.pad-stop:hover {
+    background: var(--bad);
+    color: #ffffff;
+    border-color: var(--bad);
+  }
+  #manual button.pad-stop:hover .btn-icon { color: #ffffff; }
+
+  /* Keyword Reference */
+  .kw-ref {
+    margin-top: 10px;
+    font-size: 12px;
+    color: var(--mut);
+  }
+  .kw-ref summary {
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    user-select: none;
+  }
+  .kw-ref-grid {
+    margin-top: 8px;
+    display: grid;
+    gap: 6px;
+    padding: 10px;
+    border-radius: 6px;
+    background: var(--surface-sub);
+    border: 1px solid var(--border);
+    line-height: 1.6;
+  }
+  .kw-ref-grid strong { color: var(--fg); }
 
   /* Telemetry Command Log */
   ul#log {
@@ -369,6 +408,8 @@
 
   .ok { color: var(--ok); }
   .bad { color: var(--bad); }
+  #state.ok { color: var(--ok); }
+  #state.bad { color: var(--bad); }
 
   .footer-bar {
     display: flex;
@@ -446,11 +487,18 @@
       </button>
 
       <div class="transcript-box">
-        <div class="transcript-meta">Live Transcript</div>
+        <div class="transcript-meta">Captured Audio Stream</div>
         <div id="heard">—</div>
         <div id="state">พร้อมรับคำสั่งเสียง</div>
-        <ul id="history" aria-live="polite"></ul>
       </div>
+
+      <details class="kw-ref">
+        <summary>คำสั่งเสียงที่รองรับ (15 คีย์เวิร์ด)</summary>
+        <div class="kw-ref-grid">
+          <div><strong>ฐานล้อ:</strong> เดินกลาง · ถอยกลาง · สไลด์ซ้าย · สไลด์ขวา · สไลด์หน้าซ้าย · สไลด์หน้าขวา · สไลด์หลังซ้าย · สไลด์หลังขวา · หยุด</div>
+          <div><strong>แขนกล:</strong> ฐานซ้าย · ฐานขวา · ขึ้น · ลง · เปิด · ปิด</div>
+        </div>
+      </details>
     </div>
 
     <div class="action-bar">
@@ -489,7 +537,6 @@ const CONFIG = {
   API_KEY: "__API_KEY__",
   DB_URL:  "__DB_URL__",
   EMAIL:   "__EMAIL__",
-  AI_URL:  "",   // (ไม่บังคับ) URL ของ proxy ที่ให้ AI วิเคราะห์ประโยคที่คีย์เวิร์ดจับไม่ได้ ดู ai-proxy-worker.js
 };
 /* ===================================================================== */
 
@@ -502,24 +549,73 @@ const store = {
 
 /* ---------- แปลงข้อความเป็นคำสั่ง ---------- */
 // ลำดับสำคัญ: "stop" อยู่บนสุดเพื่อให้คำสั่งหยุดถูกจับก่อนเสมอ
+// คำสั่งเฉพาะเจาะจง (เช่น สไลด์หน้าซ้าย) ถูกจับก่อนคำสั่งสั้นกว่าเพื่อไม่ให้ชนกัน
 const COMMANDS = [
-  { action:"stop",     label:"หยุด",      words:["หยุด","stop","halt"] },
-  { action:"forward",  label:"เดินหน้า",   words:["เดินหน้า","ไปข้างหน้า","ข้างหน้า","ตรงไป","forward","ahead"] },
-  { action:"backward", label:"ถอยหลัง",    words:["ถอยหลัง","ถอย","backward","back","reverse"] },
-  { action:"left",     label:"เลี้ยวซ้าย",  words:["เลี้ยวซ้าย","ซ้าย","left"] },
-  { action:"right",    label:"เลี้ยวขวา",   words:["เลี้ยวขวา","ขวา","right"] },
-  { action:"arm_up",   label:"ยกแขน",     words:["ยกแขน","แขนขึ้น","ยกขึ้น","armup","raise"] },
-  { action:"arm_down", label:"ลดแขน",     words:["ลดแขน","แขนลง","ลดลง","armdown","lower"] },
-  { action:"grip",     label:"หยิบ",       words:["หยิบ","จับ","คีบ","grip","grab","pick"] },
-  { action:"release",  label:"ปล่อย",      words:["ปล่อย","วาง","release","drop"] },
+  { action:"stop",              group:"drive", icon:"■",  label:"หยุด",           words:["หยุด","เบรก","เบรค","จอด","stop","halt","brake"] },
+  { action:"slide_front_left",  group:"drive", icon:"↖",  label:"สไลด์หน้าซ้าย",  words:["สไลด์หน้าซ้าย","สไลด์ซ้ายหน้า","สไลด์เฉียงหน้าซ้าย","เฉียงหน้าซ้าย","slidefrontleft","frontleft","forwardleft"] },
+  { action:"slide_front_right", group:"drive", icon:"↗",  label:"สไลด์หน้าขวา",   words:["สไลด์หน้าขวา","สไลด์ขวาหน้า","สไลด์เฉียงหน้าขวา","เฉียงหน้าขวา","slidefrontright","frontright","forwardright"] },
+  { action:"slide_back_left",   group:"drive", icon:"↙",  label:"สไลด์หลังซ้าย",  words:["สไลด์หลังซ้าย","สไลด์ซ้ายหลัง","สไลด์เฉียงหลังซ้าย","เฉียงหลังซ้าย","slidebackleft","slidebackwardleft","backleft","rearleft"] },
+  { action:"slide_back_right",  group:"drive", icon:"↘",  label:"สไลด์หลังขวา",   words:["สไลด์หลังขวา","สไลด์ขวาหลัง","สไลด์เฉียงหลังขวา","เฉียงหลังขวา","slidebackright","slidebackwardright","backright","rearright"] },
+  { action:"slide_left",        group:"drive", icon:"←",  label:"สไลด์ซ้าย",      words:["สไลด์ซ้าย","สไลด์ไปทางซ้าย","สไลด์ทางซ้าย","สไลด์ไปซ้าย","สไลด์ข้างซ้าย","slideleft","strafeleft"] },
+  { action:"slide_right",       group:"drive", icon:"→",  label:"สไลด์ขวา",       words:["สไลด์ขวา","สไลด์ไปทางขวา","สไลด์ทางขวา","สไลด์ไปขวา","สไลด์ข้างขวา","slideright","straferight"] },
+  { action:"forward",           group:"drive", icon:"↑",  label:"เดินกลาง",       words:["เดินกลาง","เดินกาง","เดินตรงกลาง","เดินหน้า","ตรงไป","forward","moveforward","centerforward","ahead"] },
+  { action:"backward",          group:"drive", icon:"↓",  label:"ถอยกลาง",       words:["ถอยกลาง","ถอยกาง","ถอยตรงกลาง","ถอยหลัง","ถอย","backward","movebackward","centerbackward","reverse","back"] },
+  { action:"base_left",         group:"arm",   icon:"↺",  label:"ฐานซ้าย",       words:["หมุนฐานซ้าย","หันฐานซ้าย","ฐานไปทางซ้าย","ฐานทางซ้าย","ฐานซ้าย","ถานซ้าย","ถ่านซ้าย","แขนซ้าย","baseleft","armleft","rotateleft"] },
+  { action:"base_right",        group:"arm",   icon:"↻",  label:"ฐานขวา",        words:["หมุนฐานขวา","หันฐานขวา","ฐานไปทางขวา","ฐานทางขวา","ฐานขวา","ถานขวา","ถ่านขวา","แขนขวา","baseright","armright","rotateright"] },
+  { action:"arm_up",            group:"arm",   icon:"▲",  label:"ขึ้น",           words:["ยกแขนขึ้น","แขนขึ้น","ยกแขน","ยกขึ้น","เอาขึ้น","ขึ้น","armup","raise","up"] },
+  { action:"arm_down",          group:"arm",   icon:"▼",  label:"ลง",            words:["ลดแขนลง","แขนลง","ลดแขน","ลดลง","เอาลง","ลง","armdown","lower","down"] },
+  { action:"arm_open",          group:"arm",   icon:"◇",  label:"เปิด",           words:["เปิดกริปเปอร์","เปิดมือ","เปิดแขน","เปิดออก","เปิด","ปล่อย","วาง","armopen","open","release","drop"] },
+  { action:"arm_close",         group:"arm",   icon:"◆",  label:"ปิด",            words:["ปิดกริปเปอร์","ปิดมือ","ปิดแขน","ปิด","หนีบ","คีบ","จับ","หยิบ","armclose","close","grip","grab","pick"] },
 ];
 //BEGIN_PARSE
-function parseCommand(text) {
-  const t = text.toLowerCase().replace(/\s+/g, "");   // ภาษาไทยไม่มีเว้นวรรค จึงตัดช่องว่างทิ้งเพื่อเทียบ
-  for (const c of COMMANDS) {
-    if (c.words.some(w => t.includes(w))) return c.action;
+function normalizeSpeech(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/\s+/g, "")                          // ภาษาไทยไม่มีเว้นวรรค จึงตัดช่องว่างทิ้งเพื่อเทียบ
+    .replace(/สไลด์|สไลท์|สไลน์|สไลด|สไล้|สะไลด์|สะไล|สไล/g, "สไลด์")
+    .replace(/slide(?=[ก-๙])/g, "สไลด์");        // รองรับการพูดปนอังกฤษ+ไทย เช่น "slide หน้าซ้าย"
+}
+
+function wordMatchIndex(rawLower, spaceless, word) {
+  if (/^[a-z]+$/.test(word) && word.length <= 4) {
+    const m = new RegExp("(^|[^a-z])" + word + "(?![a-z])").exec(rawLower);
+    return m ? m.index + m[1].length : -1;
   }
-  return null;
+  return spaceless.indexOf(word);
+}
+
+function matchCommand(text) {
+  const rawLower = String(text || "").toLowerCase().trim();
+  if (!rawLower) return null;
+  const t = normalizeSpeech(rawLower);
+
+  // 1) คำสั่งหยุดมีความสำคัญสูงสุดเสมอ
+  const stopCmd = COMMANDS[0];
+  for (const w of stopCmd.words) {
+    if (wordMatchIndex(rawLower, t, w) >= 0) {
+      return { action: stopCmd.action, label: stopCmd.label, keyword: w };
+    }
+  }
+
+  // 2) แยกคีย์เวิร์ดที่ยาว/เฉพาะเจาะจงที่สุดก่อน (เช่น "สไลด์หน้าซ้าย" ชนะ "สไลด์ซ้าย")
+  let best = null;
+  for (let i = 1; i < COMMANDS.length; i++) {
+    const c = COMMANDS[i];
+    for (const w of c.words) {
+      const idx = wordMatchIndex(rawLower, t, w);
+      if (idx >= 0) {
+        if (!best || w.length > best.keyword.length || (w.length === best.keyword.length && idx < best.idx)) {
+          best = { action: c.action, label: c.label, keyword: w, idx };
+        }
+      }
+    }
+  }
+  return best ? { action: best.action, label: best.label, keyword: best.keyword } : null;
+}
+
+function parseCommand(text) {
+  const m = matchCommand(text);
+  return m ? m.action : null;
 }
 //END_PARSE
 
@@ -568,7 +664,13 @@ async function db(method, path, body) {
 }
 
 /* ---------- แสดงหน้าต่าง ๆ ---------- */
+function setState(text, cls) {
+  const el = $("state");
+  el.className = cls || "";
+  el.textContent = text;
+}
 function showLogin() {
+  stopListen();
   $("mainCard").hidden = true; $("loginCard").hidden = false;
   $("email").value = CONFIG.EMAIL || store.get("email");
 }
@@ -588,18 +690,21 @@ $("logout").onclick = () => { store.del("rt"); idToken = ""; showLogin(); };
 
 /* ---------- ส่งคำสั่ง ---------- */
 let lastAction = "", lastAt = 0;
-async function sendCommand(action, text, source) {
+async function sendCommand(action, text, source, meta) {
   const now = Date.now();
   if (action !== "stop" && action === lastAction && now - lastAt < 800) return;   // กันส่งซ้ำรัวๆ (stop ส่งได้เสมอ)
   lastAction = action; lastAt = now;
   const t0 = performance.now();
   try {
     await db("POST", "/commands/pending", { action, text: text || "", source, ts: Math.floor(now/1000) });
-    addLog(`[OK] ${action} (${Math.round(performance.now()-t0)} ms) ${text ? "“"+text+"”" : ""}`);
-    $("state").innerHTML = `<span class="ok">ส่งคำสั่งสำเร็จ: ${action}</span>`;
+    const kwInfo = meta && meta.keyword ? ` [${meta.label} ← "${meta.keyword}"]` : "";
+    addLog(`[OK] ${action} (${Math.round(performance.now()-t0)} ms)${kwInfo} ${text ? "“"+text+"”" : ""}`);
+    $("state").className = "ok";
+    const okMsg = `ส่งคำสั่งสำเร็จ: ${meta ? meta.label + " (" + action + ")" : action}`;
+    $("state").textContent = (source === "voice" && listening) ? (okMsg + " — กำลังฟังคำสั่งถัดไป…") : okMsg;
   } catch (e) {
     addLog(`[ERR] ${action} ส่งไม่สำเร็จ: ${e.message}`);
-    $("state").innerHTML = `<span class="bad">ส่งไม่สำเร็จ: ${e.message}</span>`;
+    setState(`ส่งไม่สำเร็จ: ${e.message}`, "bad");
     if (e.fatal) showLogin();     // refresh token ใช้ไม่ได้แล้ว -> ให้ล็อกอินใหม่
   }
 }
@@ -607,7 +712,7 @@ function addLog(s) {
   const li = document.createElement("li");
   li.textContent = new Date().toLocaleTimeString("th-TH") + "  " + s;
   $("log").prepend(li);
-  while ($("log").children.length > 60) $("log").lastChild.remove();
+  while ($("log").children.length > 10) $("log").lastChild.remove();
 }
 
 /* ---------- ทดสอบ Cloud: เขียนแล้วอ่านกลับ ---------- */
@@ -625,331 +730,354 @@ $("ping").onclick = async () => {
 };
 
 /* ---------- ปุ่มสำรอง + STOP ---------- */
-COMMANDS.filter(c => c.action !== "stop").forEach(c => {
+const CMD_BY_ACTION = Object.fromEntries(COMMANDS.map(c => [c.action, c]));
+
+function makeCmdBtn(action, extraClass) {
+  const c = CMD_BY_ACTION[action];
   const b = document.createElement("button");
-  b.textContent = c.label;
-  b.onclick = () => sendCommand(c.action, "", "button");
-  $("manual").appendChild(b);
-});
-$("stop").onclick = () => sendCommand("stop", "", "button");
+  if (extraClass) b.className = extraClass;
+  const ico = document.createElement("span");
+  ico.className = "btn-icon";
+  ico.textContent = c.icon || "";
+  const lbl = document.createElement("span");
+  lbl.textContent = c.label;
+  b.append(ico, lbl);
+  b.onclick = () => sendCommand(c.action, "", "button", c);
+  return b;
+}
 
-/* ---------- ไมโครโฟน (Web Speech API) ----------
-   หลักการ: instance เดียว / ไมค์เดียว / เปิดได้ทีละรอบ และไม่มี getUserMedia แยก
-   ไมค์ที่ใช้คือไมค์เริ่มต้นของระบบ/เบราว์เซอร์ (Web Speech API เลือกอุปกรณ์เองไม่ได้
-   ถ้ามีหลายไมค์ ให้เปลี่ยน "ไมค์เริ่มต้น" ที่ตั้งค่าของระบบหรือเบราว์เซอร์) */
-const MIC_DEBUG     = false;  // true = เขียน timeline ของไมค์ลงใน Transmission Log
-const FAST_INTERIM  = false;  // true = ส่งคำสั่งทันทีที่ interim ตรงคำสั่ง (เฉพาะโหมดไม่ต่อเนื่อง)
-const NO_START_MS   = 6000;   // สั่ง start() แล้วเอนจินไม่ตอบ (ไม่มี onstart) = ค้าง
-const NO_SOUND_MS   = 8000;   // โหมดครั้งเดียว: ไม่มีเสียงเข้าเลย
-const MAX_LISTEN_MS = 15000;  // โหมดครั้งเดียว: ฟังนานเกินนี้ถือว่าค้าง
-const AI_TIMEOUT_MS = 4000;   // รอ AI วิเคราะห์ไม่เกินเท่านี้
-const HISTORY_MAX   = 6;
+(function renderManualPad() {
+  const manual = $("manual");
+  const driveLabel = document.createElement("div");
+  driveLabel.className = "manual-group-label";
+  driveLabel.textContent = "Drive / Chassis (ฐานล้อ)";
+  const drivePad = document.createElement("div");
+  drivePad.className = "pad-drive";
+  [
+    ["slide_front_left", ""], ["forward", "pad-center"], ["slide_front_right", ""],
+    ["slide_left", ""],       ["stop", "pad-stop"],      ["slide_right", ""],
+    ["slide_back_left", ""],  ["backward", "pad-center"],["slide_back_right", ""],
+  ].forEach(([act, cls]) => drivePad.appendChild(makeCmdBtn(act, cls)));
 
-const VALID_ACTIONS = new Set(COMMANDS.map(c => c.action));
-const LABELS = Object.fromEntries(COMMANDS.map(c => [c.action, c.label]));
+  const armLabel = document.createElement("div");
+  armLabel.className = "manual-group-label";
+  armLabel.textContent = "Robotic Arm (แขนกล)";
+  const armPad = document.createElement("div");
+  armPad.className = "pad-arm";
+  ["base_left", "base_right", "arm_up", "arm_down", "arm_open", "arm_close"]
+    .forEach(act => armPad.appendChild(makeCmdBtn(act, "")));
 
+  manual.append(driveLabel, drivePad, armLabel, armPad);
+})();
+$("stop").onclick = () => sendCommand("stop", "", "button", CMD_BY_ACTION.stop);
+
+/* ---------- ไมโครโฟน (Web Speech API) ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null;            // instance เดียวตลอด (iOS Safari ไม่ชอบสร้างซ้ำ)
-let running = false;       // start() แล้วและยังไม่ได้ onend
-let wantListen = false;    // ผู้ใช้ "ต้องการ" ให้ฟังอยู่ (ใช้แสดงปุ่ม + ตัดสินใจรีสตาร์ท)
-let session = 0, t0 = 0, S = null;
-let timers = [], restartTimer = 0, failStreak = 0, needResume = false;
+const IS_ANDROID = /Android/i.test(navigator.userAgent || "");
+let rec = null, activeRec = null, stoppingRec = false;
+let listening = false, keepGoing = false, pendingStart = false;
+let recSession = 0, restartTimer = null, stopTimer = null, retryCount = 0;
+let lastEndAt = 0;   // เวลาที่ไมค์รอบก่อนปิดสนิท ใช้หน่วงก่อนเริ่มรอบใหม่
 
-const ERR_MSG = {
-  "not-allowed": "ไม่ได้รับอนุญาตใช้ไมค์ (ตรวจสอบสิทธิ์เบราว์เซอร์และ HTTPS)",
-  "service-not-allowed": "ไม่ได้รับอนุญาตใช้บริการรู้จำเสียง (iPhone: เปิด Siri/การป้อนด้วยเสียงในตั้งค่า)",
-  "no-speech": "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์และชัดเจนขึ้น",
-  "audio-capture": "ไม่พบอุปกรณ์ไมโครโฟน",
-  "network": "ระบบรู้จำเสียงขัดข้องจากเครือข่าย",
-  "language-not-supported": "ไม่รองรับภาษาที่เลือก",
-};
-
-/* ---------- UI helpers (ใช้ textContent ทั้งหมด ไม่ฉีด HTML จากเสียงที่ถอดได้) ---------- */
-function setState(msg, cls) {
-  const el = $("state");
-  el.textContent = "";
-  const sp = document.createElement("span");
-  if (cls) sp.className = cls;
-  sp.textContent = msg;
-  el.appendChild(sp);
-}
 function setMic() {
-  $("mic").classList.toggle("on", wantListen);
-  const cont = $("cont").checked;
-  $("micLabel").textContent = wantListen
-    ? (cont ? "กำลังฟังต่อเนื่อง… (แตะเพื่อหยุด)" : "กำลังฟังเสียง… (แตะเพื่อหยุด)")
-    : "แตะเพื่อพูดคำสั่ง";
-}
-function showHeard(text, interim) {
-  const el = $("heard");
-  el.textContent = text || "—";
-  el.style.opacity = interim ? "0.6" : "1";
-}
-function addHistory(text) {
-  const li = document.createElement("li");
-  const t = document.createElement("span");
-  t.textContent = text;
-  li.appendChild(t);
-  $("history").prepend(li);
-  while ($("history").children.length > HISTORY_MAX) $("history").lastChild.remove();
-  return li;
-}
-function tagHistory(li, action) {
-  const b = document.createElement("span");
-  b.className = action ? "ok" : "bad";
-  b.textContent = action ? "  → " + (LABELS[action] || action) : "  ✕ ไม่ตรงคำสั่ง";
-  li.appendChild(b);
-}
-function tl(ev, extra) {
-  if (!MIC_DEBUG) return;
-  addLog(`[MIC#${session}] +${Math.round(performance.now() - t0)}ms ${ev}${extra ? " " + extra : ""}`);
-}
-function later(fn, ms) { const id = setTimeout(fn, ms); timers.push(id); return id; }
-function clearTimers() { timers.forEach(clearTimeout); timers = []; }
-function clearRestart() { clearTimeout(restartTimer); restartTimer = 0; }
-
-/* ---------- AI วิเคราะห์ประโยคที่คีย์เวิร์ดจับไม่ได้ (ไม่บังคับ) ----------
-   ตั้ง CONFIG.AI_URL เป็น endpoint ของคุณเอง (ดู ai-proxy-worker.js)
-   อย่าเอา Anthropic API key ใส่ในหน้านี้ เพราะเป็นหน้าสาธารณะ
-   AI ตอบได้เฉพาะ action ที่อยู่ใน COMMANDS เท่านั้น และคำว่า "หยุด" ถูกจับด้วยกฎก่อนเสมอ */
-async function askAI(text) {
-  const ctrl = new AbortController();
-  const to = setTimeout(() => ctrl.abort(), AI_TIMEOUT_MS);
-  try {
-    await ensureToken();
-    const r = await fetch(CONFIG.AI_URL, {
-      method: "POST", signal: ctrl.signal,
-      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + idToken },
-      body: JSON.stringify({ text, lang: $("lang").value })
-    });
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const j = await r.json();
-    return VALID_ACTIONS.has(j.action) ? j.action : null;
-  } catch (e) {
-    addLog("[AI] วิเคราะห์ไม่สำเร็จ: " + (e.name === "AbortError" ? "หมดเวลา" : e.message));
-    return null;
-  } finally { clearTimeout(to); }
+  $("mic").classList.toggle("on", listening);
+  $("micLabel").textContent = listening ? "กำลังฟังเสียง… (แตะเพื่อหยุด)" : "แตะเพื่อพูดคำสั่ง";
 }
 
-async function handleFinal(text, li) {
-  let action = parseCommand(text), via = "voice";
-  if (!action && CONFIG.AI_URL) {
-    setState("กำลังให้ AI วิเคราะห์…");
-    action = await askAI(text);
-    via = "voice-ai";
+function clearRecHandlers(instance) {
+  if (!instance) return;
+  instance.onstart = null;
+  instance.onaudiostart = null;
+  instance.onspeechstart = null;
+  instance.onresult = null;
+  instance.onerror = null;
+  instance.onend = null;
+}
+
+function releaseActiveRec(instance) {
+  lastEndAt = Date.now();
+  clearTimeout(stopTimer);
+  stopTimer = null;
+  if (activeRec === instance) activeRec = null;
+  if (rec === instance) rec = null;
+  stoppingRec = false;
+}
+
+function stopListen(statusText) {
+  keepGoing = false;
+  pendingStart = false;
+  clearTimeout(restartTimer);
+  restartTimer = null;
+  clearTimeout(stopTimer);
+  stopTimer = null;
+  retryCount = 0;
+  recSession++;
+  const prev = activeRec || rec;
+  rec = null;
+  activeRec = null;
+  stoppingRec = false;
+  if (prev) {
+    clearRecHandlers(prev);
+    try { prev.abort(); } catch (e) {}
   }
-  if (li) tagHistory(li, action);
-  if (action) {
-    setState(`จับคำสั่งได้: ${LABELS[action] || action} กำลังส่ง…`);
-    sendCommand(action, text, via);
+  listening = false;
+  setMic();
+  if (statusText !== undefined) setState(statusText, "");
+}
+
+function finishUtterance(instance, sid) {
+  if (sid !== recSession) return;
+  stoppingRec = true;
+  rec = null;
+  if (!keepGoing) {
+    listening = false;
+    setMic();
+  }
+  // โหมดไม่ต่อเนื่อง: เบราว์เซอร์จบเองหลัง final อยู่แล้ว ไม่เรียก stop() ซ้ำ
+  // timer นี้เป็นแค่ตัวสำรองกรณี onend ไม่มาจริง ๆ
+  clearTimeout(stopTimer);
+  stopTimer = setTimeout(() => {
+    if (sid !== recSession || activeRec !== instance) return;
+    clearRecHandlers(instance);
+    try { instance.abort(); } catch (e) {}
+    releaseActiveRec(instance);
+    if (keepGoing) startListen(true);
+    else if (pendingStart) { pendingStart = false; startListen(false); }
+  }, 1500);
+}
+
+function startListen(isRestart = false) {
+  if (!SR) { setState("เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome)", "bad"); return; }
+  if (!window.isSecureContext) { setState("ต้องเปิดผ่าน HTTPS หรือ localhost เท่านั้น ไมโครโฟนจึงจะทำงานได้", "bad"); return; }
+
+  clearTimeout(restartTimer);
+  restartTimer = null;
+
+  // ถ้ายังมี instance เดิมกำลังปิดตัวอยู่ ให้รอจนปิดเสร็จก่อนเริ่มใหม่ (ป้องกันไมค์ค้าง/ชนกันบน Chrome/Android)
+  if (activeRec) {
+    const prev = activeRec;
+    if (stoppingRec) {
+      pendingStart = true;
+      setState("กำลังเตรียมไมโครโฟน…", "");
+      return;
+    }
+    const sid = ++recSession;
+    stoppingRec = true;
+    rec = null;
+    listening = false;
+    setMic();
+    setState("กำลังเตรียมไมโครโฟน…", "");
+    clearRecHandlers(prev);
+    prev.onend = () => {
+      if (sid !== recSession) return;
+      releaseActiveRec(prev);
+      restartTimer = setTimeout(() => {
+        if (sid === recSession) startListen(isRestart);
+      }, 150);
+    };
+    try { prev.abort(); } catch (e) {}
+    clearTimeout(stopTimer);
+    stopTimer = setTimeout(() => {
+      if (sid !== recSession) return;
+      clearRecHandlers(prev);
+      releaseActiveRec(prev);
+      startListen(isRestart);
+    }, 350);
+    return;
+  }
+
+  // หน่วงสั้น ๆ ให้ไมค์รอบก่อนปล่อยสนิทก่อนเริ่มรอบใหม่
+  const sinceEnd = Date.now() - lastEndAt;
+  if (sinceEnd < 350) {
+    setState("กำลังเตรียมไมโครโฟน…", "");
+    restartTimer = setTimeout(() => startListen(isRestart), 350 - sinceEnd);
+    return;
+  }
+
+  pendingStart = false;
+  const sid = ++recSession;
+  const instance = new SR();
+  rec = instance;
+  activeRec = instance;
+  stoppingRec = false;
+  instance.lang = $("lang").value;
+  instance.interimResults = true;
+  // Android Chrome มักหยุดรับเสียงหลังจบประโยคแรกถ้าตั้ง continuous = true จึงใช้โหมดวนรอบสั้นแทน on Android
+  instance.continuous = !IS_ANDROID && keepGoing;
+  instance.maxAlternatives = 3;
+
+  if (!isRestart) {
+    retryCount = 0;
+    $("heard").textContent = "—";
+  }
+
+  let gotResult = false, hadError = false, utteranceHandled = false;
+  const handledResults = new WeakSet();
+  let lastInterim = "", lastInterimAlts = [];
+
+  instance.onstart = () => {
+    if (sid !== recSession) return;
+    retryCount = 0;
+    listening = true;
+    setMic();
+    setState("กำลังฟัง… พูดคำสั่งได้เลย", "");
+  };
+
+  instance.onspeechstart = () => {
+    if (sid !== recSession) return;
+    setState("กำลังรับเสียงพูด…", "");
+  };
+
+  instance.onresult = e => {
+    if (sid !== recSession) return;
+    gotResult = true;
+    let interim = "", interimAlts = [];
+    const startIdx = e.resultIndex || 0;
+    for (let i = startIdx; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (!r || !r[0]) continue;
+      const t = (r[0].transcript || "").trim();
+      if (r.isFinal) {
+        if (handledResults.has(r)) continue;
+        handledResults.add(r);
+        if (t) {
+          const alts = [];
+          for (let k = 1; k < r.length; k++) {
+            if (r[k] && r[k].transcript) alts.push(r[k].transcript.trim());
+          }
+          lastInterim = "";
+          lastInterimAlts = [];
+          $("heard").textContent = t;
+          if (!instance.continuous) {
+            if (utteranceHandled) return;
+            utteranceHandled = true;
+            handleFinal(t, alts);
+            finishUtterance(instance, sid);
+            return;
+          }
+          handleFinal(t, alts);
+        }
+      } else if (t) {
+        interim += (interim ? " " : "") + t;
+        for (let k = 1; k < r.length; k++) {
+          if (r[k] && r[k].transcript) interimAlts.push(r[k].transcript.trim());
+        }
+      }
+    }
+    if (interim) {
+      lastInterim = interim;
+      lastInterimAlts = interimAlts;
+      $("heard").textContent = interim;
+    }
+  };
+
+  instance.onerror = e => {
+    if (sid !== recSession) return;
+    hadError = true;
+    if (e.error === "aborted") return;
+    if (e.error === "no-speech" && keepGoing) {
+      setState("ยังไม่ได้ยินเสียง… กำลังฟังต่อ", "");
+      return;
+    }
+    const msg = {
+      "not-allowed": "ไม่ได้รับอนุญาตใช้ไมค์ (ตรวจสอบสิทธิ์เบราว์เซอร์และ HTTPS)",
+      "service-not-allowed": "ไม่ได้รับอนุญาตใช้บริการรู้จำเสียง",
+      "no-speech": "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์และชัดเจนขึ้น",
+      "audio-capture": "ไม่พบอุปกรณ์ไมโครโฟน หรือมีแอปอื่นใช้งานไมค์อยู่",
+      "network": "ระบบรู้จำเสียงขัดข้องจากเครือข่าย",
+      "language-not-supported": "ไม่รองรับภาษาที่เลือก",
+    }[e.error] || ("ข้อผิดพลาดของไมค์: " + e.error);
+    if (e.error === "not-allowed" || e.error === "service-not-allowed" || e.error === "audio-capture" || e.error === "language-not-supported") {
+      keepGoing = false;
+    }
+    setState(msg, "bad");
+  };
+
+  instance.onend = () => {
+    if (sid !== recSession) return;
+    const wasStopping = stoppingRec;
+    releaseActiveRec(instance);
+    if (!keepGoing || !IS_ANDROID || !wasStopping) {
+      listening = false;
+      setMic();
+    }
+    if (lastInterim && !utteranceHandled) {
+      const leftover = lastInterim, leftoverAlts = lastInterimAlts;
+      lastInterim = ""; lastInterimAlts = [];
+      utteranceHandled = true;
+      handleFinal(leftover, leftoverAlts);   // จบการฟังแล้ว ใช้ข้อความล่าสุดที่ได้ยิน (กรณี Android ไม่ส่ง final)
+    } else if (!gotResult && !hadError && !keepGoing && !pendingStart) {
+      setState("จบการฟังโดยไม่ได้ข้อความ ลองใหม่อีกครั้ง", "bad");
+    }
+    if (pendingStart) {
+      pendingStart = false;
+      restartTimer = setTimeout(() => {
+        if (sid === recSession) startListen(false);
+      }, 200);
+      return;
+    }
+    if (keepGoing) {
+      const delay = hadError ? 450 : (IS_ANDROID ? 350 : 250);
+      restartTimer = setTimeout(() => {
+        if (keepGoing && sid === recSession) startListen(true);
+      }, delay);
+    }
+  };
+
+  try {
+    instance.start();
+    listening = true;
+    setMic();
+  } catch (e) {
+    releaseActiveRec(instance);
+    clearRecHandlers(instance);
+    listening = false;
+    setMic();
+    if (e && e.name === "InvalidStateError" && retryCount < 4) {
+      retryCount++;
+      setState("กำลังเตรียมไมโครโฟน…", "");
+      restartTimer = setTimeout(() => {
+        if (sid === recSession && (keepGoing || !isRestart)) startListen(true);
+      }, 350);
+      return;
+    }
+    keepGoing = false;
+    const errText = (e && e.name === "NotAllowedError")
+      ? "เบราว์เซอร์ไม่อนุญาตเปิดไมค์อัตโนมัติ กรุณาแตะปุ่มไมค์เพื่อพูดคำสั่งถัดไป"
+      : ("เปิดไมค์ไม่สำเร็จ: " + (e && e.message ? e.message : e));
+    setState(errText, "bad");
+  }
+}
+
+function handleFinal(text, alts) {
+  let match = matchCommand(text);
+  let matchedFrom = text;
+  if (!match && Array.isArray(alts)) {
+    for (const alt of alts) {
+      const altMatch = matchCommand(alt);
+      if (altMatch) { match = altMatch; matchedFrom = alt; break; }
+    }
+  }
+  if (match) {
+    setState(`จับคำสั่งได้: ${match.label} [${match.action}] (คีย์เวิร์ด: "${match.keyword}") กำลังส่ง…`, "");
+    sendCommand(match.action, matchedFrom, "voice", match);
   } else {
     setState(`ไม่ตรงกับคำสั่งในระบบ: “${text}”`, "bad");
     addLog(`[SKIP] ได้ยินว่า “${text}” แต่ไม่ตรงกับคำสั่งใด`);
   }
 }
 
-/* ส่งข้อความที่ได้ยิน 1 ประโยค: กันซ้ำ, แสดงผล, ส่งคำสั่ง */
-function commit(text) {
-  if (!S) return;
-  const key = text.replace(/\s+/g, "");
-  const now = Date.now();
-  if (!S.cont && S.delivered) return;                              // โหมดครั้งเดียว: ส่งได้ครั้งเดียว
-  if (key === S.lastKey && now - S.lastKeyAt < 1500) return;       // มือถือบางรุ่นส่ง final ซ้ำ
-  S.lastKey = key; S.lastKeyAt = now; S.delivered = true;
-  showHeard(text, false);
-  tl("final", "“" + text + "”");
-  handleFinal(text, addHistory(text));
-  if (!S.cont && running) { try { rec.stop(); } catch (_) {} }
-}
-
-/* ---------- instance เดียว ---------- */
-function getRec() {
-  if (rec) return rec;
-  const r = new SR();
-  rec = r;
-  const mine = () => r === rec;
-  r.interimResults = true;
-  r.maxAlternatives = 1;
-
-  r.onstart       = () => { if (!mine()) return; if (S) S.started = true; tl("start"); setState("กำลังฟัง… พูดคำสั่งได้เลย"); };
-  r.onaudiostart  = () => { if (!mine()) return; if (S) S.started = true; tl("audiostart"); };
-  r.onsoundstart  = () => { if (!mine()) return; if (S) S.gotSound = true; failStreak = 0; tl("soundstart"); };
-  r.onspeechstart = () => { if (!mine()) return; if (S) S.gotSound = true; failStreak = 0; tl("speechstart"); };
-  r.onspeechend   = () => { if (!mine()) return; tl("speechend"); };
-  r.onaudioend    = () => { if (!mine()) return; tl("audioend"); };
-  r.onnomatch     = () => { if (!mine()) return; tl("nomatch"); };
-
-  r.onresult = e => {
-    if (!mine() || !S) return;
-    S.started = S.gotSound = S.gotResult = true;
-    failStreak = 0;
-    let interim = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const x = e.results[i];
-      const txt = (x[0].transcript || "").trim();
-      if (!txt) continue;
-      if (x.isFinal) {
-        if (S.done.has(i)) continue;
-        S.done.add(i);
-        commit(txt);
-      } else {
-        interim += txt;
-      }
-    }
-    S.pending = interim;                       // เก็บไว้ เผื่อเอนจินจบก่อนส่ง final
-    if (interim) {
-      showHeard(interim, true);
-      if (FAST_INTERIM && !S.cont && !S.delivered && parseCommand(interim)) commit(interim);
-    }
-  };
-
-  r.onerror = e => {
-    if (!mine()) return;
-    tl("error", e.error);
-    if (S) S.hadError = true;
-    if (e.error === "aborted") return;
-    if (e.error === "not-allowed" || e.error === "service-not-allowed") { wantListen = false; clearRestart(); }
-    if (e.error === "no-speech" && S && S.cont) { setState("ยังไม่ได้ยินเสียง… พูดได้เลย (ฟังต่อเนื่องอยู่)"); return; }
-    setState(ERR_MSG[e.error] || ("ข้อผิดพลาดของไมค์: " + e.error), "bad");
-  };
-
-  r.onend = () => {
-    if (!mine()) return;
-    tl("end");
-    running = false;
-    clearTimers();
-    const was = S;
-    // เอนจินจบก่อนส่ง final -> ส่งข้อความ interim ล่าสุดไป ไม่ทิ้ง
-    if (was && was.pending) { const p = was.pending; was.pending = ""; commit(p); }
-    // เอนจินปิดทันทีซ้ำ ๆ โดยไม่มีเสียงเลย = มีปัญหา
-    if (was && !was.gotSound && !was.gotResult && !was.userStopped && performance.now() - was.t < 1000) failStreak++;
-
-    if (wantListen && $("cont").checked) {
-      if (failStreak >= 6) {
-        wantListen = false; setMic();
-        setState("ไมค์เปิดแล้วดับซ้ำ ๆ ลองรีโหลดหน้าหรือตรวจสิทธิ์ไมค์", "bad");
-        return;
-      }
-      scheduleRestart(Math.min(250 * Math.pow(2, failStreak), 4000));   // ไม่ล้างข้อความ ปุ่มยังเป็น "กำลังฟัง"
-    } else {
-      wantListen = false; setMic();
-      if (was && !was.gotResult && !was.hadError && !was.userStopped && !was.timedOut)
-        setState("จบการฟังโดยไม่ได้ข้อความ ลองใหม่อีกครั้ง", "bad");
-    }
-  };
-  return r;
-}
-
-function scheduleRestart(ms) {
-  clearRestart();
-  restartTimer = setTimeout(() => {
-    restartTimer = 0;
-    if (!wantListen || running) return;
-    if (document.hidden) { needResume = true; return; }   // แท็บอยู่เบื้องหลัง: รอกลับมาก่อน
-    open();
-  }, ms);
-}
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && needResume) { needResume = false; if (wantListen && !running) open(); }
-});
-
-/* ปิดเอนจินให้ได้แน่ ๆ: abort แล้วถ้า onend ไม่มาใน 1 วิ ก็ทิ้ง instance */
-function hardAbort(my, msg) {
-  if (!S || S.id !== my || !running) return;
-  S.timedOut = true;
-  if (msg) setState(msg, "bad");
-  try { rec.abort(); } catch (_) {}
-  later(() => {
-    if (!S || S.id !== my || !running) return;
-    tl("force close");
-    try { rec.abort(); } catch (_) {}
-    rec = null; running = false;
-    if (wantListen && S.cont) scheduleRestart(500);
-    else { wantListen = false; setMic(); }
-  }, 1000);
-}
-
-function open() {
-  if (!SR) {
-    wantListen = false; setMic();
-    setState("เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome/Safari)", "bad");
-    return;
-  }
-  if (running) {   // รอบก่อนยังไม่ปิดสนิท: abort แล้วรอ onend ไม่เกิน 0.8 วิ
-    tl("busy -> abort & wait");
-    try { rec.abort(); } catch (_) {}
-    const wait = n => {
-      if (!wantListen) return;
-      if (!running) return begin();
-      if (n <= 0) { tl("force new instance"); try { rec.abort(); } catch (_) {} rec = null; running = false; return begin(); }
-      setTimeout(() => wait(n - 1), 100);
-    };
-    return wait(8);
-  }
-  begin();
-}
-
-function begin() {
-  if (!wantListen) return;
-  clearTimers();
-  const r = getRec();
-  const my = ++session;
-  t0 = performance.now();
-  S = { id: my, t: t0, cont: $("cont").checked, started: false, gotSound: false, gotResult: false,
-        hadError: false, userStopped: false, timedOut: false, delivered: false,
-        pending: "", lastKey: "", lastKeyAt: 0, done: new Set() };
-  r.lang = $("lang").value;
-  r.continuous = S.cont;
-  try {
-    r.start();
-    running = true;
-  } catch (e) {
-    tl("start() throw", e.message);
-    try { r.abort(); } catch (_) {}
-    rec = null; running = false;                       // instance เสีย สร้างใหม่
-    if (!begin.retried) { begin.retried = true; setTimeout(() => { begin.retried = false; if (wantListen) open(); }, 300); }
-    else { begin.retried = false; wantListen = false; setMic(); setState("เริ่มฟังไม่ได้: " + e.message, "bad"); }
-    return;
-  }
-  setMic();
-
-  // ตัวกู้ค้าง 1: สั่ง start() แล้วเอนจินไม่ตอบเลย
-  later(() => { if (S.id === my && running && !S.started) { tl("WATCHDOG", "ไม่เริ่มทำงาน"); hardAbort(my, "ไมค์ไม่ตอบสนอง กำลังรีเซ็ต… (ถ้ายังไม่ได้ ให้รีโหลดหน้า)"); } }, NO_START_MS);
-  if (!S.cont) {
-    // ตัวกู้ค้าง 2/3 (โหมดครั้งเดียวเท่านั้น; โหมดต่อเนื่องเงียบได้เป็นปกติ)
-    later(() => { if (S.id === my && running && !S.gotSound) { tl("WATCHDOG", "ไม่มีเสียง"); hardAbort(my, "ไมค์เปิดแล้วแต่ไม่ได้ยินเสียง แตะเพื่อลองใหม่"); } }, NO_SOUND_MS);
-    later(() => { if (S.id === my && running) { tl("WATCHDOG", "ฟังนานเกิน"); hardAbort(my, "หมดเวลาฟัง แตะเพื่อลองใหม่"); } }, MAX_LISTEN_MS);
-  }
-}
-
-function startListen() {
-  clearRestart();
-  failStreak = 0; needResume = false;
-  wantListen = true;
-  showHeard("—", false);
-  setMic();
-  open();
-}
-function stopListen() {
-  wantListen = false; clearRestart(); needResume = false; setMic();
-  if (!running) { setState("หยุดฟังแล้ว"); return; }
-  const my = S && S.id;
-  if (S) S.userStopped = true;
-  try { rec.stop(); } catch (_) {}                      // stop() ยังปล่อยผลลัพธ์สุดท้ายออกมาได้
-  later(() => hardAbort(my), 800);
-}
-
-$("mic").onclick = () => { if (wantListen) stopListen(); else startListen(); };
-
-// เปลี่ยนภาษา/โหมดระหว่างฟัง: ปิดรอบนี้ (ถ้ายังติ๊กต่อเนื่องอยู่จะรีสตาร์ทเองด้วยค่าใหม่)
-function applyChange() { setMic(); if (wantListen && running) { try { rec.abort(); } catch (_) {} } }
-$("cont").onchange = applyChange;
-$("lang").onchange = applyChange;
-
-if (MIC_DEBUG) {
-  addLog("[ENV] " + navigator.userAgent);
-  try { navigator.permissions.query({ name: "microphone" }).then(p => addLog("[ENV] mic permission = " + p.state)).catch(() => {}); } catch (_) {}
-}
+$("mic").onclick = () => {
+  if (listening) { stopListen("หยุดฟังเสียงแล้ว"); }
+  else { keepGoing = $("cont").checked; startListen(false); }
+};
+$("cont").onchange = () => {
+  keepGoing = $("cont").checked;
+  if (listening) startListen(false);
+};
+$("lang").onchange = () => {
+  if (listening) startListen(false);
+};
 
 /* ---------- เริ่มต้น: ถ้าเคยล็อกอินแล้ว เข้าหน้าควบคุมเลย ---------- */
 (async function boot() {
@@ -960,7 +1088,7 @@ if (MIC_DEBUG) {
     showMain();
   } catch (e) {
     if (e.fatal) { store.del("rt"); showLogin(); }
-    else { showMain(); $("state").innerHTML = '<span class="bad">เชื่อมต่อเครือข่ายไม่ได้ในขณะนี้ จะลองใหม่อัตโนมัติเมื่อส่งคำสั่ง</span>'; }
+    else { showMain(); setState("เชื่อมต่อเครือข่ายไม่ได้ในขณะนี้ จะลองใหม่อัตโนมัติเมื่อส่งคำสั่ง", "bad"); }
   }
 })();
 </script>
