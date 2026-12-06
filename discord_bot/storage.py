@@ -1,0 +1,65 @@
+
+import sqlite3
+from pathlib import Path
+from contextlib import closing
+
+DB_PATH = Path(__file__).parent / "alerts.db"
+
+
+class AlertStorage:
+    def __init__(self):
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            with conn:
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS alert_states (
+                        key TEXT PRIMARY KEY,
+                        abnormal INTEGER NOT NULL
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS pending_notifications (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        message TEXT NOT NULL
+                    )
+                """)
+
+    def load(self):
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            rows = conn.execute("""
+                SELECT key, abnormal
+                FROM alert_states
+            """).fetchall()
+
+        return {
+            key: bool(abnormal)
+            for key, abnormal in rows
+        }
+
+    def save(self, states, alerts=()):
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            with conn:
+                conn.executemany("""
+                    INSERT INTO alert_states (key, abnormal)
+                    VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        abnormal = excluded.abnormal
+                """, [
+                    (key, int(value))
+                    for key, value in states.items()
+                ])
+                conn.executemany(
+                    "INSERT INTO pending_notifications (message) VALUES (?)",
+                    [(message,) for message in alerts]
+                )
+
+    def pending(self, limit):
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            return conn.execute("""
+                SELECT id, message FROM pending_notifications
+                ORDER BY id LIMIT ?
+            """, (limit,)).fetchall()
+
+    def acknowledge(self, through_id):
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            with conn:
+                conn.execute("DELETE FROM pending_notifications WHERE id <= ?", (through_id,))
