@@ -777,6 +777,7 @@ const IS_ANDROID = /Android/i.test(navigator.userAgent || "");
 let rec = null, activeRec = null, stoppingRec = false;
 let listening = false, keepGoing = false, pendingStart = false;
 let recSession = 0, restartTimer = null, stopTimer = null, retryCount = 0;
+let lastEndAt = 0;   // เวลาที่ไมค์รอบก่อนปิดสนิท ใช้หน่วงก่อนเริ่มรอบใหม่
 
 function setMic() {
   $("mic").classList.toggle("on", listening);
@@ -794,6 +795,7 @@ function clearRecHandlers(instance) {
 }
 
 function releaseActiveRec(instance) {
+  lastEndAt = Date.now();
   clearTimeout(stopTimer);
   stopTimer = null;
   if (activeRec === instance) activeRec = null;
@@ -831,10 +833,8 @@ function finishUtterance(instance, sid) {
     listening = false;
     setMic();
   }
-  try { instance.stop(); } catch (err) {
-    try { instance.abort(); } catch (e2) {}
-  }
-  // กันกรณีเบราว์เซอร์ไม่ส่ง onend หลัง stop()
+  // โหมดไม่ต่อเนื่อง: เบราว์เซอร์จบเองหลัง final อยู่แล้ว ไม่เรียก stop() ซ้ำ
+  // timer นี้เป็นแค่ตัวสำรองกรณี onend ไม่มาจริง ๆ
   clearTimeout(stopTimer);
   stopTimer = setTimeout(() => {
     if (sid !== recSession || activeRec !== instance) return;
@@ -843,7 +843,7 @@ function finishUtterance(instance, sid) {
     releaseActiveRec(instance);
     if (keepGoing) startListen(true);
     else if (pendingStart) { pendingStart = false; startListen(false); }
-  }, 900);
+  }, 1500);
 }
 
 function startListen(isRestart = false) {
@@ -883,6 +883,14 @@ function startListen(isRestart = false) {
       releaseActiveRec(prev);
       startListen(isRestart);
     }, 350);
+    return;
+  }
+
+  // หน่วงสั้น ๆ ให้ไมค์รอบก่อนปล่อยสนิทก่อนเริ่มรอบใหม่
+  const sinceEnd = Date.now() - lastEndAt;
+  if (sinceEnd < 350) {
+    setState("กำลังเตรียมไมโครโฟน…", "");
+    restartTimer = setTimeout(() => startListen(isRestart), 350 - sinceEnd);
     return;
   }
 
