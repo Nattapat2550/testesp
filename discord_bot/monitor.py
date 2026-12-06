@@ -1,3 +1,4 @@
+from storage import AlertStorage
 import asyncio
 import time
 
@@ -30,8 +31,16 @@ def is_stale(data, timeout):
 async def monitor_robot(bot, channel_id):
     await bot.wait_until_ready()
 
-    previous = {}
-    known_nodes = set()
+    storage = AlertStorage()
+    previous = storage.load()
+
+    known_nodes = {
+        key.removeprefix("node:")
+        for key in previous
+        if key.startswith("node:")
+    }
+
+    print(f"Loaded {len(previous)} saved alert states")
 
     print("Robot monitoring started")
 
@@ -156,7 +165,10 @@ async def monitor_robot(bot, channel_id):
                 print(f"Sent {len(alerts)} alerts")
 
             # Remember states after successful delivery
-            previous = current
+            # Save states after successful delivery
+            if current != previous:
+                storage.save(current)
+                previous = current.copy()
 
         except discord.HTTPException as error:
             print(
