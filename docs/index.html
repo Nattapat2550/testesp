@@ -312,6 +312,12 @@
     gap: 8px;
     margin-bottom: 14px;
   }
+  .pad-turn {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    margin-bottom: 14px;
+  }
   .pad-arm {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
@@ -493,9 +499,9 @@
       </div>
 
       <details class="kw-ref">
-        <summary>คำสั่งเสียงที่รองรับ (15 คีย์เวิร์ด)</summary>
+        <summary>คำสั่งเสียงที่รองรับ (21 คีย์เวิร์ด · พูดหลายคำสั่งใน 1 เสียงได้)</summary>
         <div class="kw-ref-grid">
-          <div><strong>ฐานล้อ:</strong> เดินกลาง · ถอยกลาง · สไลด์ซ้าย · สไลด์ขวา · สไลด์หน้าซ้าย · สไลด์หน้าขวา · สไลด์หลังซ้าย · สไลด์หลังขวา · หยุด</div>
+          <div><strong>ฐานล้อ:</strong> เดินกลาง · ถอยกลาง · เดินหน้าเลี้ยวซ้าย · เดินหน้าเลี้ยวขวา · เดินหลังเลี้ยวซ้าย · เดินหลังเลี้ยวขวา · หมุนตัวซ้าย · หมุนตัวขวา · สไลด์ซ้าย · สไลด์ขวา · สไลด์หน้าซ้าย · สไลด์หน้าขวา · สไลด์หลังซ้าย · สไลด์หลังขวา · หยุด</div>
           <div><strong>แขนกล:</strong> ฐานซ้าย · ฐานขวา · ขึ้น · ลง · เปิด · ปิด</div>
         </div>
       </details>
@@ -551,8 +557,14 @@ const store = {
 // ลำดับสำคัญ: "stop" อยู่บนสุดเพื่อให้คำสั่งหยุดถูกจับก่อนเสมอ
 // คำสั่งเฉพาะเจาะจง (เช่น สไลด์หน้าซ้าย) ถูกจับก่อนคำสั่งสั้นกว่าเพื่อไม่ให้ชนกัน
 const COMMANDS = [
-  { action:"stop",              group:"drive", icon:"■",  label:"หยุด",           words:["หยุด","เบรก","เบรค","จอด","stop","halt","brake"] },
-  { action:"slide_front_left",  group:"drive", icon:"↖",  label:"สไลด์หน้าซ้าย",  words:["สไลด์หน้าซ้าย","สไลด์ซ้ายหน้า","สไลด์เฉียงหน้าซ้าย","เฉียงหน้าซ้าย","slidefrontleft","frontleft","forwardleft"] },
+  { action:"stop",              group:"drive", icon:"■",  label:"หยุด",              words:["หยุด","เบรก","เบรค","จอด","stop","halt","brake"] },
+  { action:"turn_front_left",   group:"drive", icon:"↰",  label:"เดินหน้าเลี้ยวซ้าย", words:["เดินหน้าเลี้ยวซ้าย","เดินเลี้ยวซ้าย","เดินหน้าซ้าย","หน้าเลี้ยวซ้าย","เลี้ยวซ้าย","turnfrontleft","turnforwardleft","curvefrontleft"] },
+  { action:"turn_front_right",  group:"drive", icon:"↱",  label:"เดินหน้าเลี้ยวขวา",  words:["เดินหน้าเลี้ยวขวา","เดินเลี้ยวขวา","เดินหน้าขวา","หน้าเลี้ยวขวา","เลี้ยวขวา","turnfrontright","turnforwardright","curvefrontright"] },
+  { action:"turn_back_left",    group:"drive", icon:"↲",  label:"เดินหลังเลี้ยวซ้าย", words:["เดินหลังเลี้ยวซ้าย","ถอยหลังเลี้ยวซ้าย","ถอยเลี้ยวซ้าย","เดินหลังซ้าย","ถอยหลังซ้าย","ถอยซ้าย","หลังเลี้ยวซ้าย","turnbackleft","turnbackwardleft","reverseleft","curvebackleft"] },
+  { action:"turn_back_right",   group:"drive", icon:"↳",  label:"เดินหลังเลี้ยวขวา",  words:["เดินหลังเลี้ยวขวา","ถอยหลังเลี้ยวขวา","ถอยเลี้ยวขวา","เดินหลังขวา","ถอยหลังขวา","ถอยขวา","หลังเลี้ยวขวา","turnbackright","turnbackwardright","reverseright","curvebackright"] },
+  { action:"spin_left",         group:"drive", icon:"↺",  label:"หมุนตัวซ้าย",       words:["หมุนตัวไปทางซ้าย","หมุนตัวทางซ้าย","หมุนตัวไปซ้าย","หมุนตัวซ้าย","หมุนซ้าย","หันตัวซ้าย","หันซ้าย","spinleft","turnleft"] },
+  { action:"spin_right",        group:"drive", icon:"↻",  label:"หมุนตัวขวา",        words:["หมุนตัวไปทางขวา","หมุนตัวทางขวา","หมุนตัวไปขวา","หมุนตัวขวา","หมุนขวา","หันตัวขวา","หันขวา","spinright","turnright"] },
+  { action:"slide_front_left",  group:"drive", icon:"↖",  label:"สไลด์หน้าซ้าย",     words:["สไลด์หน้าซ้าย","สไลด์ซ้ายหน้า","สไลด์เฉียงหน้าซ้าย","เฉียงหน้าซ้าย","slidefrontleft","frontleft","forwardleft"] },
   { action:"slide_front_right", group:"drive", icon:"↗",  label:"สไลด์หน้าขวา",   words:["สไลด์หน้าขวา","สไลด์ขวาหน้า","สไลด์เฉียงหน้าขวา","เฉียงหน้าขวา","slidefrontright","frontright","forwardright"] },
   { action:"slide_back_left",   group:"drive", icon:"↙",  label:"สไลด์หลังซ้าย",  words:["สไลด์หลังซ้าย","สไลด์ซ้ายหลัง","สไลด์เฉียงหลังซ้าย","เฉียงหลังซ้าย","slidebackleft","slidebackwardleft","backleft","rearleft"] },
   { action:"slide_back_right",  group:"drive", icon:"↘",  label:"สไลด์หลังขวา",   words:["สไลด์หลังขวา","สไลด์ขวาหลัง","สไลด์เฉียงหลังขวา","เฉียงหลังขวา","slidebackright","slidebackwardright","backright","rearright"] },
@@ -576,46 +588,104 @@ function normalizeSpeech(text) {
     .replace(/slide(?=[ก-๙])/g, "สไลด์");        // รองรับการพูดปนอังกฤษ+ไทย เช่น "slide หน้าซ้าย"
 }
 
-function wordMatchIndex(rawLower, spaceless, word) {
-  if (/^[a-z]+$/.test(word) && word.length <= 4) {
-    const m = new RegExp("(^|[^a-z])" + word + "(?![a-z])").exec(rawLower);
-    return m ? m.index + m[1].length : -1;
+function analyzeSpeech(text) {
+  const rawLower = String(text || "").toLowerCase().trim();
+  if (!rawLower) return { rawLower: "", spaceless: "", boundBefore: [], boundAfter: [] };
+
+  // แปลงคำพ้องเสียงก่อนตัดช่องว่าง โดยยังคงขอบเขตคำภาษาอังกฤษ ([a-z]) ไว้สำหรับคีย์เวิร์ดสั้น
+  const normWithSpaces = rawLower
+    .replace(/สไลด์|สไลท์|สไลน์|สไลด|สไล้|สะไลด์|สะไล|สไล/g, "สไลด์")
+    .replace(/slide(?=\s*[ก-๙])/g, "สไลด์");
+
+  let spaceless = "";
+  const boundBefore = [];
+  const boundAfter = [];
+  for (let i = 0; i < normWithSpaces.length; i++) {
+    const ch = normWithSpaces[i];
+    if (/\s/.test(ch)) continue;
+    spaceless += ch;
+    boundBefore.push(i === 0 || !/[a-z]/.test(normWithSpaces[i - 1]));
+    boundAfter.push(i === normWithSpaces.length - 1 || !/[a-z]/.test(normWithSpaces[i + 1]));
   }
-  return spaceless.indexOf(word);
+  return { rawLower, spaceless, boundBefore, boundAfter };
 }
 
-function matchCommand(text) {
-  const rawLower = String(text || "").toLowerCase().trim();
-  if (!rawLower) return null;
-  const t = normalizeSpeech(rawLower);
+function findWordMatches(speech, word) {
+  const { spaceless, boundBefore, boundAfter } = speech;
+  if (!word) return [];
+  const isShortEn = /^[a-z]+$/.test(word) && word.length <= 4;
+  const hits = [];
+  let from = 0;
+  while (from <= spaceless.length - word.length) {
+    const idx = spaceless.indexOf(word, from);
+    if (idx < 0) break;
+    const end = idx + word.length;
+    if (!isShortEn || (boundBefore[idx] && boundAfter[end - 1])) {
+      hits.push({ start: idx, end });
+    }
+    from = idx + 1;
+  }
+  return hits;
+}
+
+function matchCommands(text) {
+  const speech = analyzeSpeech(text);
+  if (!speech.rawLower) return [];
 
   // 1) คำสั่งหยุดมีความสำคัญสูงสุดเสมอ
   const stopCmd = COMMANDS[0];
   for (const w of stopCmd.words) {
-    if (wordMatchIndex(rawLower, t, w) >= 0) {
-      return { action: stopCmd.action, label: stopCmd.label, keyword: w };
+    if (findWordMatches(speech, w).length > 0) {
+      return [{ action: stopCmd.action, label: stopCmd.label, keyword: w }];
     }
   }
 
-  // 2) แยกคีย์เวิร์ดที่ยาว/เฉพาะเจาะจงที่สุดก่อน (เช่น "สไลด์หน้าซ้าย" ชนะ "สไลด์ซ้าย")
-  let best = null;
+  // 2) รวบรวมคีย์เวิร์ดที่พบทั้งหมด แล้วเลือกแบบไม่ซ้อนทับกันโดยให้คีย์เวิร์ดยาว/เฉพาะเจาะจงที่สุดชนะก่อน
+  const candidates = [];
   for (let i = 1; i < COMMANDS.length; i++) {
     const c = COMMANDS[i];
     for (const w of c.words) {
-      const idx = wordMatchIndex(rawLower, t, w);
-      if (idx >= 0) {
-        if (!best || w.length > best.keyword.length || (w.length === best.keyword.length && idx < best.idx)) {
-          best = { action: c.action, label: c.label, keyword: w, idx };
-        }
+      for (const hit of findWordMatches(speech, w)) {
+        candidates.push({
+          action: c.action,
+          label: c.label,
+          keyword: w,
+          start: hit.start,
+          end: hit.end,
+          cmdIdx: i,
+        });
       }
     }
   }
-  return best ? { action: best.action, label: best.label, keyword: best.keyword } : null;
+
+  candidates.sort((a, b) =>
+    (b.keyword.length - a.keyword.length) ||
+    (a.start - b.start) ||
+    (a.cmdIdx - b.cmdIdx)
+  );
+
+  const chosen = [];
+  for (const cand of candidates) {
+    if (!chosen.some(u => cand.start < u.end && cand.end > u.start)) {
+      chosen.push(cand);
+    }
+  }
+
+  chosen.sort((a, b) => a.start - b.start);
+  return chosen.map(m => ({ action: m.action, label: m.label, keyword: m.keyword }));
+}
+
+function matchCommand(text) {
+  return matchCommands(text)[0] || null;
 }
 
 function parseCommand(text) {
   const m = matchCommand(text);
   return m ? m.action : null;
+}
+
+function parseCommands(text) {
+  return matchCommands(text).map(m => m.action);
 }
 //END_PARSE
 
@@ -692,7 +762,8 @@ $("logout").onclick = () => { store.del("rt"); idToken = ""; showLogin(); };
 let lastAction = "", lastAt = 0;
 async function sendCommand(action, text, source, meta) {
   const now = Date.now();
-  if (action !== "stop" && action === lastAction && now - lastAt < 800) return;   // กันส่งซ้ำรัวๆ (stop ส่งได้เสมอ)
+  const allowRepeat = meta && meta.allowRepeat;
+  if (action !== "stop" && !allowRepeat && action === lastAction && now - lastAt < 800) return;   // กันส่งซ้ำรัวๆ (stop ส่งได้เสมอ)
   lastAction = action; lastAt = now;
   const t0 = performance.now();
   try {
@@ -702,10 +773,12 @@ async function sendCommand(action, text, source, meta) {
     $("state").className = "ok";
     const okMsg = `ส่งคำสั่งสำเร็จ: ${meta ? meta.label + " (" + action + ")" : action}`;
     $("state").textContent = (source === "voice" && listening) ? (okMsg + " — กำลังฟังคำสั่งถัดไป…") : okMsg;
+    return true;
   } catch (e) {
     addLog(`[ERR] ${action} ส่งไม่สำเร็จ: ${e.message}`);
     setState(`ส่งไม่สำเร็จ: ${e.message}`, "bad");
     if (e.fatal) showLogin();     // refresh token ใช้ไม่ได้แล้ว -> ให้ล็อกอินใหม่
+    return false;
   }
 }
 function addLog(s) {
@@ -759,6 +832,11 @@ function makeCmdBtn(action, extraClass) {
     ["slide_back_left", ""],  ["backward", "pad-center"],["slide_back_right", ""],
   ].forEach(([act, cls]) => drivePad.appendChild(makeCmdBtn(act, cls)));
 
+  const turnPad = document.createElement("div");
+  turnPad.className = "pad-turn";
+  ["turn_front_left", "turn_front_right", "turn_back_left", "turn_back_right", "spin_left", "spin_right"]
+    .forEach(act => turnPad.appendChild(makeCmdBtn(act, "")));
+
   const armLabel = document.createElement("div");
   armLabel.className = "manual-group-label";
   armLabel.textContent = "Robotic Arm (แขนกล)";
@@ -767,7 +845,7 @@ function makeCmdBtn(action, extraClass) {
   ["base_left", "base_right", "arm_up", "arm_down", "arm_open", "arm_close"]
     .forEach(act => armPad.appendChild(makeCmdBtn(act, "")));
 
-  manual.append(driveLabel, drivePad, armLabel, armPad);
+  manual.append(driveLabel, drivePad, turnPad, armLabel, armPad);
 })();
 $("stop").onclick = () => sendCommand("stop", "", "button", CMD_BY_ACTION.stop);
 
@@ -1049,18 +1127,33 @@ function startListen(isRestart = false) {
   }
 }
 
-function handleFinal(text, alts) {
-  let match = matchCommand(text);
+async function handleFinal(text, alts) {
+  let matches = matchCommands(text);
   let matchedFrom = text;
-  if (!match && Array.isArray(alts)) {
+  if (matches.length === 0 && Array.isArray(alts)) {
     for (const alt of alts) {
-      const altMatch = matchCommand(alt);
-      if (altMatch) { match = altMatch; matchedFrom = alt; break; }
+      const altMatches = matchCommands(alt);
+      if (altMatches.length > 0) { matches = altMatches; matchedFrom = alt; break; }
     }
   }
-  if (match) {
+  if (matches.length === 1) {
+    const match = matches[0];
     setState(`จับคำสั่งได้: ${match.label} [${match.action}] (คีย์เวิร์ด: "${match.keyword}") กำลังส่ง…`, "");
-    sendCommand(match.action, matchedFrom, "voice", match);
+    await sendCommand(match.action, matchedFrom, "voice", match);
+  } else if (matches.length > 1) {
+    setState(`จับได้ ${matches.length} คำสั่ง: ${matches.map(m => m.label).join(" → ")} กำลังส่ง…`, "");
+    let okCount = 0;
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i];
+      const res = await sendCommand(m.action, matchedFrom, "voice", { ...m, allowRepeat: i > 0 });
+      if (res === true) okCount++;
+      else if (res === false) break;
+    }
+    if (okCount === matches.length) {
+      $("state").className = "ok";
+      const okMsg = `ส่งสำเร็จ ${okCount} คำสั่ง: ${matches.map(m => m.label).join(" → ")}`;
+      $("state").textContent = listening ? (okMsg + " — กำลังฟังคำสั่งถัดไป…") : okMsg;
+    }
   } else {
     setState(`ไม่ตรงกับคำสั่งในระบบ: “${text}”`, "bad");
     addLog(`[SKIP] ได้ยินว่า “${text}” แต่ไม่ตรงกับคำสั่งใด`);
