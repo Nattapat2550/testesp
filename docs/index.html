@@ -617,18 +617,21 @@ COMMANDS.filter(c => c.action !== "stop").forEach(c => {
 $("stop").onclick = () => sendCommand("stop", "", "button");
 
 /* ---------- ไมโครโฟน (Web Speech API) ---------- */
-const MIC_DEBUG   = true;    // true = เขียน timeline ของไมค์ลงใน Transmission Log (ใช้หาสาเหตุ) เสร็จแล้วเปลี่ยนเป็น false
-const FAST_INTERIM = false;  // true = ส่งคำสั่งทันทีที่ interim ตรงคำสั่ง (เร็วขึ้น แต่เสี่ยงหุ่นขยับจากคำที่ถอดผิดชั่วคราว)
-const NO_AUDIO_MS = 4000;    // เริ่มแล้วไม่มี audiostart ภายในเวลานี้ = ไมค์ไม่ได้เริ่มจริง -> รีเซ็ตและลองใหม่
-const MAX_LISTEN_MS = 12000; // ฟังนานเกินนี้ = ถือว่าค้าง รีเซ็ต
+const MIC_DEBUG    = true;   // true = เขียน timeline ของไมค์ลงใน Transmission Log
+const FAST_INTERIM = false;  // true = ส่งคำสั่งทันทีที่ interim ตรงคำสั่ง (เร็วขึ้น แต่เสี่ยงถอดผิดชั่วคราว) ใช้เฉพาะโหมดไม่ต่อเนื่อง
+const NO_SOUND_MS  = 6000;   // เริ่มแล้วไม่มี soundstart/speechstart/result ภายในเวลานี้ = เสียงไม่เข้าเครื่องรู้จำเสียง
+const MAX_LISTEN_MS = 15000; // โหมดครั้งเดียว: ฟังนานเกินนี้ถือว่าค้าง
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, listening = false, keepGoing = false;
+let rec = null;              // ใช้ instance เดียวตลอด ไม่สร้างใหม่ทุกรอบ (iOS Safari ไม่ชอบสร้างซ้ำ)
+let busy = false;            // engine ได้รับ start() แล้วและยังไม่ส่ง onend
+let listening = false, keepGoing = false;
 let session = 0, t0 = 0, timers = [];
+let S = null;                // สถานะของรอบปัจจุบัน
 
 const ERR_MSG = {
   "not-allowed": "ไม่ได้รับอนุญาตใช้ไมค์ (ตรวจสอบสิทธิ์เบราว์เซอร์และ HTTPS)",
-  "service-not-allowed": "ไม่ได้รับอนุญาตใช้บริการรู้จำเสียง",
+  "service-not-allowed": "ไม่ได้รับอนุญาตใช้บริการรู้จำเสียง (iPhone: เปิด Siri/การป้อนด้วยเสียงในตั้งค่า)",
   "no-speech": "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์และชัดเจนขึ้น",
   "audio-capture": "ไม่พบอุปกรณ์ไมโครโฟน",
   "network": "ระบบรู้จำเสียงขัดข้องจากเครือข่าย",
@@ -639,124 +642,140 @@ function setMic() {
   $("mic").classList.toggle("on", listening);
   $("micLabel").textContent = listening ? "กำลังฟังเสียง… (แตะเพื่อหยุด)" : "แตะเพื่อพูดคำสั่ง";
 }
-
-// บันทึกเหตุการณ์ของไมค์พร้อมเวลา (ms นับจากสั่ง start) ไว้ดูว่ารอบที่ค้างขาด event ตัวไหน
 function tl(ev, extra) {
   if (!MIC_DEBUG) return;
   addLog(`[MIC#${session}] +${Math.round(performance.now() - t0)}ms ${ev}${extra ? " " + extra : ""}`);
 }
-
 function later(fn, ms) { const id = setTimeout(fn, ms); timers.push(id); return id; }
 function clearTimers() { timers.forEach(clearTimeout); timers = []; }
 
-// ปิดรอบเก่าให้เด็ดขาด: ถอด handler ก่อน เพื่อไม่ให้ event ตกค้างมากวนรอบใหม่
-function detach(r) {
-  if (!r) return;
-  r.onstart = r.onaudiostart = r.onsoundstart = r.onspeechstart = r.onspeechend =
-  r.onsoundend = r.onaudioend = r.onnomatch = r.onresult = r.onerror = r.onend = null;
-  try { r.abort(); } catch (_) {}
-}
-
-function hardReset(my, why) {
-  if (my !== session) return;
-  tl("RESET", why);
-  clearTimers();
-  detach(rec); rec = null;
-  listening = false; setMic();
-}
-
-function startListen(isRetry) {
-  if (!SR) { $("state").innerHTML = '<span class="bad">เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome)</span>'; return; }
-  clearTimers(); detach(rec); rec = null;
-  const my = ++session;
+function getRec() {
+  if (rec) return rec;
   const r = new SR();
   rec = r;
-  t0 = performance.now();
-  r.lang = $("lang").value;
+  const mine = () => r === rec;
   r.interimResults = true;
-  r.continuous = false;
   r.maxAlternatives = 1;
 
-  let handled = false, lastText = "", gotResult = false, gotAudio = false, hadError = false;
-  const alive = () => my === session && rec === r;
-  $("heard").textContent = "—";
-
-  const fire = text => {
-    handled = true;
-    handleFinal(text);
-    try { r.stop(); } catch (_) {}   // ได้คำสั่งแล้วหยุดฟังเอง รอบหน้าจะเริ่มไว
-  };
-
-  r.onstart       = () => { if (!alive()) return; tl("start"); $("state").textContent = "กำลังฟัง… พูดคำสั่งได้เลย"; };
-  r.onaudiostart  = () => { if (!alive()) return; gotAudio = true; tl("audiostart"); };
-  r.onsoundstart  = () => { if (!alive()) return; tl("soundstart"); };
-  r.onspeechstart = () => { if (!alive()) return; tl("speechstart"); };
-  r.onspeechend   = () => { if (!alive()) return; tl("speechend"); };
-  r.onsoundend    = () => { if (!alive()) return; tl("soundend"); };
-  r.onaudioend    = () => { if (!alive()) return; tl("audioend"); };
-  r.onnomatch     = () => { if (!alive()) return; tl("nomatch"); };
+  r.onstart       = () => { if (!mine()) return; tl("start"); $("state").textContent = "กำลังฟัง… พูดคำสั่งได้เลย"; };
+  r.onaudiostart  = () => { if (!mine()) return; tl("audiostart"); };
+  r.onsoundstart  = () => { if (!mine()) return; if (S) S.gotSound = true; tl("soundstart"); };
+  r.onspeechstart = () => { if (!mine()) return; if (S) S.gotSound = true; tl("speechstart"); };
+  r.onspeechend   = () => { if (!mine()) return; tl("speechend"); };
+  r.onaudioend    = () => { if (!mine()) return; tl("audioend"); };
+  r.onnomatch     = () => { if (!mine()) return; tl("nomatch"); };
 
   r.onresult = e => {
-    if (!alive()) return;
-    gotResult = true;
-    let interim = "", final = "";
+    if (!mine() || !S) return;
+    S.gotSound = true; S.gotResult = true;
+    let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const x = e.results[i];
-      if (x.isFinal) final += x[0].transcript; else interim += x[0].transcript;
+      const txt = x[0].transcript.trim();
+      if (!txt) continue;
+      if (x.isFinal) {
+        if (S.done.has(i)) continue;
+        S.done.add(i);
+        S.lastText = txt;
+        $("heard").textContent = txt;
+        tl("result(final)", "“" + txt + "”");
+        deliver(txt);
+      } else {
+        interim = txt;
+      }
     }
-    const shown = (final || interim).trim();
-    if (shown) lastText = shown;
-    $("heard").textContent = shown || "—";
-    tl(final ? "result(final)" : "result(interim)", "“" + shown + "”");
-    if (handled || !shown) return;
-    if (final || (FAST_INTERIM && parseCommand(shown))) fire(shown);
+    if (interim) {
+      S.lastText = interim;
+      $("heard").textContent = interim;
+      tl("result(interim)", "“" + interim + "”");
+      if (FAST_INTERIM && !S.cont && !S.handled && parseCommand(interim)) deliver(interim);
+    }
   };
 
   r.onerror = e => {
-    if (!alive()) return;
-    hadError = true;
+    if (!mine()) return;
     tl("error", e.error);
+    if (S) S.hadError = true;
     if (e.error === "not-allowed" || e.error === "service-not-allowed") keepGoing = false;
     if (e.error !== "aborted") $("state").innerHTML = `<span class="bad">${ERR_MSG[e.error] || ("ข้อผิดพลาดของไมค์: " + e.error)}</span>`;
   };
 
   r.onend = () => {
-    if (!alive()) return;
+    if (!mine()) return;
     tl("end");
+    busy = false;
     clearTimers();
-    rec = null; listening = false; setMic();
-    if (!handled && lastText) { handled = true; handleFinal(lastText); }   // จบแล้วแต่ยังไม่มี final ใช้ข้อความล่าสุด
-    else if (!gotResult && !hadError && !keepGoing) {
+    const was = S;
+    listening = false; setMic();
+    if (was && !was.cont && !was.handled && was.lastText) { was.handled = true; handleFinal(was.lastText); }
+    else if (was && !was.gotResult && !was.hadError && !keepGoing && !was.userStopped && !was.timedOut) {
       $("state").innerHTML = '<span class="bad">จบการฟังโดยไม่ได้ข้อความ ลองใหม่อีกครั้ง</span>';
     }
     if (keepGoing) setTimeout(() => { if (keepGoing && !listening) startListen(); }, 250);
   };
+  return r;
+}
 
+// ส่งคำสั่ง; โหมดครั้งเดียวสั่งหยุดฟังต่อ โหมดต่อเนื่องปล่อยให้ฟังต่อ
+function deliver(text) {
+  S.handled = true;
+  handleFinal(text);
+  if (!S.cont) { try { rec.stop(); } catch (_) {} }
+}
+
+function startListen() {
+  if (!SR) { $("state").innerHTML = '<span class="bad">เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome/Safari)</span>'; return; }
+  clearTimers();
+  if (busy) {   // รอบก่อนยังไม่ปิดสนิท: abort แล้วรอ onend ไม่เกิน 0.8 วิ ถ้าไม่มาก็ทิ้ง instance นี้
+    tl("busy -> abort & wait");
+    try { rec.abort(); } catch (_) {}
+    const wait = n => {
+      if (!busy) return begin();
+      if (n <= 0) { tl("force new instance"); rec = null; busy = false; return begin(); }
+      setTimeout(() => wait(n - 1), 100);
+    };
+    return wait(8);
+  }
+  begin();
+}
+
+function begin() {
+  const r = getRec();
+  const my = ++session;
+  t0 = performance.now();
+  S = { id: my, cont: $("cont").checked, handled: false, lastText: "", gotResult: false, gotSound: false,
+        hadError: false, userStopped: false, timedOut: false, done: new Set() };
+  r.lang = $("lang").value;
+  r.continuous = S.cont;
+  $("heard").textContent = "—";
   try {
     r.start();
-    listening = true; setMic();
+    busy = true; listening = true; setMic();
   } catch (e) {
     tl("start() throw", e.message);
-    hardReset(my, "start throw");
-    if (!isRetry) setTimeout(() => startListen(true), 300);
-    else $("state").innerHTML = '<span class="bad">เริ่มฟังไม่ได้: ' + e.message + '</span>';
+    rec = null; busy = false; listening = false; setMic();   // instance เสีย สร้างใหม่ในรอบถัดไป
+    if (!begin.retried) { begin.retried = true; setTimeout(() => { begin.retried = false; startListen(); }, 300); }
+    else { begin.retried = false; $("state").innerHTML = '<span class="bad">เริ่มฟังไม่ได้: ' + e.message + '</span>'; }
     return;
   }
 
-  // ตัวกู้ค้าง 1: สั่ง start แล้วแต่ไมค์ไม่เริ่มจับเสียงจริง (ไม่มี audiostart)
+  // ตัวกู้ค้าง 1: เปิดเซสชันแล้วแต่เสียงไม่เข้า (ไม่มี soundstart/speechstart/result)
   later(() => {
-    if (!alive() || gotAudio) return;
-    tl("WATCHDOG", "ไม่มี audiostart");
-    hardReset(my, "no audiostart");
-    if (!isRetry) setTimeout(() => startListen(true), 300);   // ลองใหม่อัตโนมัติ 1 ครั้งด้วย instance ใหม่
-    else $("state").innerHTML = '<span class="bad">ไมค์ไม่เริ่มทำงาน (ไม่มีสัญญาณเสียงเข้า) แตะเพื่อลองใหม่</span>';
-  }, NO_AUDIO_MS);
+    if (S.id !== my || !listening || S.gotSound) return;
+    tl("WATCHDOG", "ไม่มี soundstart");
+    S.timedOut = true;
+    try { rec.abort(); } catch (_) {}
+    listening = false; setMic();
+    $("state").innerHTML = '<span class="bad">ไมค์เปิดแล้วแต่ไม่ได้ยินเสียง แตะเพื่อลองใหม่ (ถ้ายังไม่ได้ ให้รีโหลดหน้า)</span>';
+  }, NO_SOUND_MS);
 
-  // ตัวกู้ค้าง 2: ฟังนานเกินไปโดยไม่จบ
-  later(() => {
-    if (!alive()) return;
+  // ตัวกู้ค้าง 2 (เฉพาะโหมดครั้งเดียว): ฟังนานเกิน
+  if (!S.cont) later(() => {
+    if (S.id !== my || !listening) return;
     tl("WATCHDOG", "ฟังนานเกิน");
-    hardReset(my, "max listen");
+    S.timedOut = true;
+    try { rec.abort(); } catch (_) {}
+    listening = false; setMic();
     $("state").innerHTML = '<span class="bad">หมดเวลาฟัง แตะเพื่อลองใหม่</span>';
   }, MAX_LISTEN_MS);
 }
@@ -773,9 +792,10 @@ function handleFinal(text) {
 $("mic").onclick = () => {
   if (listening) {
     keepGoing = false;
-    const my = session;
-    try { rec && rec.stop(); } catch (_) {}      // หยุดแบบเก็บข้อความที่ได้ยินไว้
-    later(() => hardReset(my, "user stop timeout"), 800);   // ถ้า onend ไม่มาใน 0.8 วิ บังคับรีเซ็ต ปุ่มจะไม่ค้าง
+    if (S) S.userStopped = true;
+    const my = S && S.id;
+    try { rec.stop(); } catch (_) {}
+    later(() => { if (S && S.id === my && listening) { try { rec.abort(); } catch (_) {} listening = false; setMic(); } }, 800);
   } else {
     keepGoing = $("cont").checked;
     startListen();
