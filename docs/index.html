@@ -407,6 +407,7 @@
   }
 
   .ok { color: var(--ok); }
+  .warn { color: var(--warn); }
   .bad { color: var(--bad); }
 
   .footer-bar {
@@ -479,7 +480,7 @@
         </div>
       </div>
 
-      <button id="mic">
+      <button id="mic" type="button">
         <span class="mic-dot"></span>
         <span id="micLabel">แตะเพื่อพูดคำสั่ง</span>
       </button>
@@ -500,7 +501,7 @@
     </div>
 
     <div class="action-bar">
-      <button id="stop">EMERGENCY STOP (หยุดฉุกเฉิน)</button>
+      <button id="stop" type="button">EMERGENCY STOP (หยุดฉุกเฉิน)</button>
     </div>
 
     <div class="card">
@@ -513,7 +514,7 @@
     <div class="card">
       <div class="section-head">
         <span class="section-label">Transmission Log</span>
-        <button id="ping" style="padding:4px 10px;font-size:12px;font-family:var(--font-mono);">Ping Firebase</button>
+        <button id="ping" type="button" style="padding:4px 10px;font-size:12px;font-family:var(--font-mono);">Ping Firebase</button>
       </div>
       <div id="pingMsg" style="font-size:12px;font-family:var(--font-mono);margin-bottom:8px;"></div>
       <ul id="log"></ul>
@@ -521,7 +522,7 @@
 
     <div class="footer-bar">
       <span style="font-size:11px;font-family:var(--font-mono);color:var(--mut);">DIRECT RTDB STREAM</span>
-      <button class="link" id="logout">ออกจากระบบ (เปลี่ยนบัญชี)</button>
+      <button class="link" id="logout" type="button">ออกจากระบบ (เปลี่ยนบัญชี)</button>
     </div>
   </section>
 </main>
@@ -545,9 +546,13 @@ const store = {
   del(k){ try { localStorage.removeItem(k); } catch(e){} }
 };
 
+function setState(text, cls) {
+  const el = $("state");
+  el.className = cls || "";
+  el.textContent = text;
+}
+
 /* ---------- แปลงข้อความเป็นคำสั่ง ---------- */
-// ลำดับสำคัญ: "stop" อยู่บนสุดเพื่อให้คำสั่งหยุดถูกจับก่อนเสมอ
-// คำสั่งเฉพาะเจาะจง (เช่น สไลด์หน้าซ้าย) ถูกจับก่อนคำสั่งสั้นกว่าเพื่อไม่ให้ชนกัน
 const COMMANDS = [
   { action:"stop",              group:"drive", icon:"■",  label:"หยุด",           words:["หยุด","เบรก","เบรค","จอด","stop","halt","brake"] },
   { action:"slide_front_left",  group:"drive", icon:"↖",  label:"สไลด์หน้าซ้าย",  words:["สไลด์หน้าซ้าย","สไลด์ซ้ายหน้า","สไลด์เฉียงหน้าซ้าย","เฉียงหน้าซ้าย","slidefrontleft","frontleft","forwardleft"] },
@@ -565,19 +570,22 @@ const COMMANDS = [
   { action:"arm_open",          group:"arm",   icon:"◇",  label:"เปิด",           words:["เปิดกริปเปอร์","เปิดมือ","เปิดแขน","เปิดออก","เปิด","ปล่อย","วาง","armopen","open","release","drop"] },
   { action:"arm_close",         group:"arm",   icon:"◆",  label:"ปิด",            words:["ปิดกริปเปอร์","ปิดมือ","ปิดแขน","ปิด","หนีบ","คีบ","จับ","หยิบ","armclose","close","grip","grab","pick"] },
 ];
+
 //BEGIN_PARSE
 function normalizeSpeech(text) {
   return String(text || "")
     .toLowerCase()
-    .replace(/\s+/g, "")                          // ภาษาไทยไม่มีเว้นวรรค จึงตัดช่องว่างทิ้งเพื่อเทียบ
+    .replace(/\s+/g, "")
     .replace(/สไลด์|สไลท์|สไลน์|สไลด|สไล้|สะไลด์|สะไล|สไล/g, "สไลด์")
-    .replace(/slide(?=[ก-๙])/g, "สไลด์");        // รองรับการพูดปนอังกฤษ+ไทย เช่น "slide หน้าซ้าย"
+    .replace(/slide(?=[ก-๙])/g, "สไลด์");
 }
 
 function wordMatchIndex(rawLower, spaceless, word) {
+  // แก้ไข: ไม่ใช้ lookbehind (?<!...) เพื่อให้รองรับ Safari/iOS ทุกเวอร์ชัน
   if (/^[a-z]+$/.test(word) && word.length <= 4) {
-    const m = new RegExp("(?<![a-z])" + word + "(?![a-z])").exec(rawLower);
-    return m ? m.index : -1;
+    const re = new RegExp("(^|[^a-z])" + word + "(?![a-z])");
+    const m = re.exec(rawLower);
+    return m ? m.index + m[1].length : -1;
   }
   return spaceless.indexOf(word);
 }
@@ -595,7 +603,7 @@ function matchCommand(text) {
     }
   }
 
-  // 2) แยกคีย์เวิร์ดที่ยาว/เฉพาะเจาะจงที่สุดก่อน (เช่น "สไลด์หน้าซ้าย" ชนะ "สไลด์ซ้าย")
+  // 2) แยกคีย์เวิร์ดที่ยาว/เฉพาะเจาะจงที่สุดก่อน
   let best = null;
   for (let i = 1; i < COMMANDS.length; i++) {
     const c = COMMANDS[i];
@@ -617,7 +625,7 @@ function parseCommand(text) {
 }
 //END_PARSE
 
-/* ---------- Firebase Auth (เก็บ refresh token ไว้ ไม่เก็บรหัสผ่าน) ---------- */
+/* ---------- Firebase Auth ---------- */
 let idToken = "", tokenExp = 0;
 
 async function signIn(email, password) {
@@ -629,7 +637,7 @@ async function signIn(email, password) {
   if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
   idToken = j.idToken;
   tokenExp = Date.now() + (Number(j.expiresIn) || 3600) * 1000 - 5*60*1000;
-  store.set("rt", j.refreshToken);      // ครั้งต่อไปใช้ตัวนี้ล็อกอินเอง
+  store.set("rt", j.refreshToken);
 }
 
 async function refreshToken() {
@@ -655,7 +663,7 @@ async function db(method, path, body) {
     await ensureToken();
     const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken),
       { method, headers:{ "Content-Type":"application/json" }, body: body ? JSON.stringify(body) : undefined });
-    if (r.status === 401 && attempt === 0) { idToken = ""; continue; }   // token เสีย -> ขอใหม่แล้วลองอีกครั้ง
+    if (r.status === 401 && attempt === 0) { idToken = ""; continue; }
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
   }
@@ -663,10 +671,15 @@ async function db(method, path, body) {
 
 /* ---------- แสดงหน้าต่าง ๆ ---------- */
 function showLogin() {
-  $("mainCard").hidden = true; $("loginCard").hidden = false;
-  $("email").value = CONFIG.EMAIL || store.get("email");
+  stopListen();
+  $("mainCard").hidden = true;
+  $("loginCard").hidden = false;
+  $("email").value = (CONFIG.EMAIL && !CONFIG.EMAIL.startsWith("__")) ? CONFIG.EMAIL : store.get("email");
 }
-function showMain() { $("loginCard").hidden = true; $("mainCard").hidden = false; }
+function showMain() {
+  $("loginCard").hidden = true;
+  $("mainCard").hidden = false;
+}
 
 $("loginBtn").onclick = async () => {
   $("loginMsg").textContent = "";
@@ -684,18 +697,18 @@ $("logout").onclick = () => { store.del("rt"); idToken = ""; showLogin(); };
 let lastAction = "", lastAt = 0;
 async function sendCommand(action, text, source, meta) {
   const now = Date.now();
-  if (action !== "stop" && action === lastAction && now - lastAt < 800) return;   // กันส่งซ้ำรัวๆ (stop ส่งได้เสมอ)
+  if (action !== "stop" && action === lastAction && now - lastAt < 800) return;
   lastAction = action; lastAt = now;
   const t0 = performance.now();
   try {
     await db("POST", "/commands/pending", { action, text: text || "", source, ts: Math.floor(now/1000) });
     const kwInfo = meta && meta.keyword ? ` [${meta.label} ← "${meta.keyword}"]` : "";
     addLog(`[OK] ${action} (${Math.round(performance.now()-t0)} ms)${kwInfo} ${text ? "“"+text+"”" : ""}`);
-    $("state").innerHTML = `<span class="ok">ส่งคำสั่งสำเร็จ: ${meta ? meta.label + " (" + action + ")" : action}</span>`;
+    setState(`ส่งคำสั่งสำเร็จ: ${meta ? meta.label + " (" + action + ")" : action}`, "ok");
   } catch (e) {
     addLog(`[ERR] ${action} ส่งไม่สำเร็จ: ${e.message}`);
-    $("state").innerHTML = `<span class="bad">ส่งไม่สำเร็จ: ${e.message}</span>`;
-    if (e.fatal) showLogin();     // refresh token ใช้ไม่ได้แล้ว -> ให้ล็อกอินใหม่
+    setState(`ส่งไม่สำเร็จ: ${e.message}`, "bad");
+    if (e.fatal) showLogin();
   }
 }
 function addLog(s) {
@@ -705,7 +718,7 @@ function addLog(s) {
   while ($("log").children.length > 10) $("log").lastChild.remove();
 }
 
-/* ---------- ทดสอบ Cloud: เขียนแล้วอ่านกลับ ---------- */
+/* ---------- ทดสอบ Cloud ---------- */
 $("ping").onclick = async () => {
   const el = $("pingMsg");
   el.className = ""; el.textContent = "กำลังทดสอบการเชื่อมต่อ…";
@@ -725,6 +738,7 @@ const CMD_BY_ACTION = Object.fromEntries(COMMANDS.map(c => [c.action, c]));
 function makeCmdBtn(action, extraClass) {
   const c = CMD_BY_ACTION[action];
   const b = document.createElement("button");
+  b.type = "button";
   if (extraClass) b.className = extraClass;
   const ico = document.createElement("span");
   ico.className = "btn-icon";
@@ -761,61 +775,162 @@ function makeCmdBtn(action, extraClass) {
 })();
 $("stop").onclick = () => sendCommand("stop", "", "button", CMD_BY_ACTION.stop);
 
-/* ---------- ไมโครโฟน (Web Speech API) ---------- */
+/* ---------- ไมโครโฟน (Web Speech API - Fixed) ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, listening = false, keepGoing = false, gotResult = false;
+let rec = null;
+let listening = false;
+let keepGoing = false;
+let recSession = 0;
+let restartTimer = null;
 
 function setMic() {
   $("mic").classList.toggle("on", listening);
   $("micLabel").textContent = listening ? "กำลังฟังเสียง… (แตะเพื่อหยุด)" : "แตะเพื่อพูดคำสั่ง";
 }
 
+function stopListen() {
+  keepGoing = false;
+  clearTimeout(restartTimer);
+  recSession++;
+  if (rec) {
+    try { rec.abort(); } catch (e) {}
+    rec = null;
+  }
+  listening = false;
+  setMic();
+}
+
 function startListen() {
-  if (!SR) { $("state").innerHTML = '<span class="bad">เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome)</span>'; return; }
-  rec = new SR();
-  rec.lang = $("lang").value;
-  rec.interimResults = true;
-  rec.continuous = false;
-  rec.maxAlternatives = 3;
-  gotResult = false;
-  let lastText = "", lastAlts = [], handled = false;     // กันกรณี Android ไม่ส่งสถานะ "final" มาให้
-  rec.onstart = () => { $("state").textContent = "กำลังฟัง… พูดคำสั่งได้เลย"; };
-  rec.onresult = e => {
+  if (!SR) {
+    setState("เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome / Edge / Safari)", "bad");
+    return;
+  }
+  if (!window.isSecureContext) {
+    setState("ต้องเปิดผ่าน HTTPS หรือ localhost เท่านั้น ไมโครโฟนจึงจะทำงานได้", "bad");
+    return;
+  }
+
+  clearTimeout(restartTimer);
+  if (rec) {
+    try { rec.abort(); } catch (e) {}
+    rec = null;
+  }
+
+  const sid = ++recSession;
+  const instance = new SR();
+  rec = instance;
+
+  instance.lang = $("lang").value;
+  instance.interimResults = true;
+  instance.continuous = false;
+  instance.maxAlternatives = 3;
+
+  let gotResult = false;
+  let lastText = "";
+  let lastAlts = [];
+  let handled = false;
+  let hadError = false;
+
+  instance.onstart = () => {
+    if (sid !== recSession) return;
+    listening = true;
+    setMic();
+    $("heard").textContent = "—";
+    setState("กำลังฟัง… พูดคำสั่งได้เลย", "");
+  };
+
+  instance.onaudiostart = () => {
+    if (sid !== recSession) return;
+    setState("ไมค์เชื่อมต่อแล้ว กำลังรอเสียงพูด…", "");
+  };
+
+  instance.onspeechstart = () => {
+    if (sid !== recSession) return;
+    setState("ตรวจพบเสียงพูด กำลังแปลงเป็นข้อความ…", "ok");
+  };
+
+  instance.onresult = (e) => {
+    if (sid !== recSession) return;
     gotResult = true;
-    let interim = "", final = "", alts = [];
-    for (let i = e.resultIndex; i < e.results.length; i++) {
+
+    let finalStr = "";
+    let interimStr = "";
+    let alts = [];
+
+    // วนลูปตั้งแต่ 0 เพื่อไม่ให้ข้อความบางส่วนหายบนมือถือ
+    for (let i = 0; i < e.results.length; i++) {
       const r = e.results[i];
+      if (!r || !r[0]) continue;
       if (r.isFinal) {
-        final += r[0].transcript;
-        for (let k = 1; k < r.length; k++) alts.push(r[k].transcript);
+        finalStr += r[0].transcript;
+        for (let k = 1; k < r.length; k++) {
+          if (r[k] && r[k].transcript) alts.push(r[k].transcript.trim());
+        }
       } else {
-        interim += r[0].transcript;
+        interimStr += r[0].transcript;
       }
     }
-    const shown = final || interim;
-    if (shown) { lastText = shown.trim(); lastAlts = alts; }
-    $("heard").textContent = shown || "—";
-    if (final && !handled) { handled = true; handleFinal(final.trim(), alts); }
+
+    const combined = (finalStr + " " + interimStr).trim();
+    if (combined) {
+      lastText = combined;
+      if (alts.length) lastAlts = alts;
+      $("heard").textContent = combined;
+    }
+
+    if (finalStr.trim() && !handled) {
+      handled = true;
+      handleFinal(finalStr.trim(), alts);
+    }
   };
-  rec.onerror = e => {
-    const msg = {
-      "not-allowed": "ไม่ได้รับอนุญาตใช้ไมค์ (ตรวจสอบสิทธิ์เบราว์เซอร์และ HTTPS)",
-      "service-not-allowed": "ไม่ได้รับอนุญาตใช้บริการรู้จำเสียง",
+
+  instance.onerror = (e) => {
+    if (sid !== recSession) return;
+    hadError = true;
+    const msgMap = {
+      "not-allowed": "ไม่ได้รับอนุญาตใช้ไมค์ (กดรูปกุญแจข้าง URL เพื่ออนุญาต)",
+      "service-not-allowed": "เบราว์เซอร์บล็อกบริการรู้จำเสียง (แนะนำใช้ Chrome)",
       "no-speech": "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์และชัดเจนขึ้น",
-      "audio-capture": "ไม่พบอุปกรณ์ไมโครโฟน",
-      "network": "ระบบรู้จำเสียงขัดข้องจากเครือข่าย",
+      "audio-capture": "ไม่พบอุปกรณ์ไมโครโฟน หรือมีแอปอื่นใช้งานไมค์อยู่",
+      "network": "เชื่อมต่อระบบแปลงเสียงไม่ได้ (ตรวจสอบอินเทอร์เน็ต หรือเปลี่ยนจาก Brave เป็น Chrome)",
       "language-not-supported": "ไม่รองรับภาษาที่เลือก",
-    }[e.error] || ("ข้อผิดพลาดของไมค์: " + e.error);
-    if (e.error === "not-allowed" || e.error === "service-not-allowed") keepGoing = false;
-    if (e.error !== "aborted") $("state").innerHTML = `<span class="bad">${msg}</span>`;
+    };
+    if (e.error === "not-allowed" || e.error === "service-not-allowed" || e.error === "audio-capture") {
+      keepGoing = false;
+    }
+    if (e.error !== "aborted") {
+      setState(msgMap[e.error] || ("ข้อผิดพลาดของไมค์: " + e.error), "bad");
+    }
   };
-  rec.onend = () => {
-    listening = false; setMic();
-    if (!handled && lastText) { handled = true; handleFinal(lastText, lastAlts); }   // จบการฟังแล้ว ใช้ข้อความล่าสุดที่ได้ยิน
-    else if (!gotResult && !keepGoing && !$("state").textContent.includes("ไม่")) $("state").innerHTML = '<span class="bad">จบการฟังโดยไม่ได้ข้อความ ลองใหม่อีกครั้ง</span>';
-    if (keepGoing) setTimeout(startListen, 200);
+
+  instance.onend = () => {
+    if (sid !== recSession) return;
+    listening = false;
+    setMic();
+
+    if (!handled && lastText) {
+      handled = true;
+      handleFinal(lastText, lastAlts);
+    } else if (!gotResult && !hadError && !keepGoing) {
+      setState("จบการฟังโดยไม่ได้ข้อความ ลองแตะไมค์แล้วพูดใหม่อีกครั้ง", "warn");
+    }
+
+    if (keepGoing) {
+      restartTimer = setTimeout(() => {
+        if (keepGoing && sid === recSession) startListen();
+      }, 300);
+    }
   };
-  try { rec.start(); listening = true; setMic(); } catch (e) { /* กำลังเริ่มอยู่แล้ว */ }
+
+  try {
+    instance.start();
+    listening = true;
+    setMic();
+  } catch (err) {
+    listening = false;
+    setMic();
+    setState("เปิดไมค์ไม่สำเร็จ: " + err.message, "bad");
+  }
 }
 
 function handleFinal(text, alts) {
@@ -828,30 +943,46 @@ function handleFinal(text, alts) {
     }
   }
   if (match) {
-    $("state").textContent = `จับคำสั่งได้: ${match.label} [${match.action}] (คีย์เวิร์ด: "${match.keyword}") กำลังส่ง…`;
+    setState(`จับคำสั่งได้: ${match.label} [${match.action}] (คีย์เวิร์ด: "${match.keyword}") กำลังส่ง…`, "ok");
     sendCommand(match.action, matchedFrom, "voice", match);
   } else {
-    $("state").innerHTML = `<span class="bad">ไม่ตรงกับคำสั่งในระบบ: “${text}”</span>`;
+    setState(`ไม่ตรงกับคำสั่งในระบบ: “${text}”`, "bad");
     addLog(`[SKIP] ได้ยินว่า “${text}” แต่ไม่ตรงกับคำสั่งใด`);
   }
 }
 
 $("mic").onclick = () => {
-  if (listening) { keepGoing = false; if (rec) rec.stop(); }
-  else { keepGoing = $("cont").checked; startListen(); }
+  if (listening) {
+    stopListen();
+    setState("หยุดฟังเสียงแล้ว", "");
+  } else {
+    keepGoing = $("cont").checked;
+    startListen();
+  }
 };
-$("cont").onchange = () => { if (!$("cont").checked) keepGoing = false; };
 
-/* ---------- เริ่มต้น: ถ้าเคยล็อกอินแล้ว เข้าหน้าควบคุมเลย ---------- */
+$("cont").onchange = () => {
+  if (!$("cont").checked) keepGoing = false;
+};
+
+$("lang").onchange = () => {
+  if (listening) startListen();
+};
+
+/* ---------- เริ่มต้น ---------- */
 (async function boot() {
-  if (!CONFIG.API_KEY || !CONFIG.DB_URL) { $("configErr").hidden = false; return; }
+  const badConfig = !CONFIG.API_KEY || !CONFIG.DB_URL || CONFIG.API_KEY.startsWith("__") || CONFIG.DB_URL.startsWith("__");
+  if (badConfig) { $("configErr").hidden = false; return; }
   if (!store.get("rt")) { showLogin(); return; }
   try {
     await refreshToken();
     showMain();
   } catch (e) {
     if (e.fatal) { store.del("rt"); showLogin(); }
-    else { showMain(); $("state").innerHTML = '<span class="bad">เชื่อมต่อเครือข่ายไม่ได้ในขณะนี้ จะลองใหม่อัตโนมัติเมื่อส่งคำสั่ง</span>'; }
+    else {
+      showMain();
+      setState("เชื่อมต่อเครือข่ายไม่ได้ในขณะนี้ จะลองใหม่อัตโนมัติเมื่อส่งคำสั่ง", "bad");
+    }
   }
 })();
 </script>
