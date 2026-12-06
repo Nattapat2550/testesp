@@ -619,87 +619,92 @@ $("stop").onclick = () => sendCommand("stop", "", "button");
 /* ---------- ไมโครโฟน (Web Speech API) ---------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null, listening = false, keepGoing = false, watchdog = null;
+let handled = false, lastText = "", gotResult = false, hadError = false;
 
 function setMic() {
   $("mic").classList.toggle("on", listening);
   $("micLabel").textContent = listening ? "กำลังฟังเสียง… (แตะเพื่อหยุด)" : "แตะเพื่อพูดคำสั่ง";
 }
 
-// ทิ้ง instance เก่าให้เด็ดขาด: ถอด handler ก่อน event ตกค้างจะมากวนรอบใหม่
-function killRec() {
-  clearTimeout(watchdog);
-  if (rec) {
-    const r = rec; rec = null;
-    r.onstart = r.onresult = r.onerror = r.onend = null;
-    try { r.abort(); } catch (e) {}
-  }
-  listening = false; setMic();
-}
+const ERR_MSG = {
+  "not-allowed": "ไม่ได้รับอนุญาตใช้ไมค์ (ตรวจสอบสิทธิ์เบราว์เซอร์และ HTTPS)",
+  "service-not-allowed": "ไม่ได้รับอนุญาตใช้บริการรู้จำเสียง",
+  "no-speech": "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์และชัดเจนขึ้น",
+  "audio-capture": "ไม่พบอุปกรณ์ไมโครโฟน",
+  "network": "ระบบรู้จำเสียงขัดข้องจากเครือข่าย",
+  "language-not-supported": "ไม่รองรับภาษาที่เลือก",
+};
 
-function startListen(retry) {
-  if (!SR) { $("state").innerHTML = '<span class="bad">เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome)</span>'; return; }
-  killRec();
-  const r = new SR();
-  rec = r;
-  r.lang = $("lang").value;
-  r.interimResults = true;
-  r.continuous = false;
-  r.maxAlternatives = 1;
-  let lastText = "", handled = false, gotResult = false, hadError = false;
-  $("heard").textContent = "—";
+// สร้างครั้งเดียว ใช้ซ้ำทุกรอบ (สร้างใหม่ทุกรอบทำให้ช้าบน Android)
+function getRec() {
+  if (rec) return rec;
+  rec = new SR();
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
 
-  r.onstart = () => { $("state").textContent = "กำลังฟัง… พูดคำสั่งได้เลย"; };
-  r.onresult = e => {
+  rec.onstart = () => { $("state").textContent = "กำลังฟัง… พูดคำสั่งได้เลย"; };
+
+  rec.onresult = e => {
     gotResult = true;
     let interim = "", final = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const x = e.results[i];
       if (x.isFinal) final += x[0].transcript; else interim += x[0].transcript;
     }
-    const shown = final || interim;
-    if (shown) lastText = shown.trim();
+    const shown = (final || interim).trim();
+    if (shown) lastText = shown;
     $("heard").textContent = shown || "—";
-    if (final && !handled) {
+    if (handled || !shown) return;
+
+    // ทางลัด: คำสั่งเป็นคำสั้น ถ้า interim ตรงคำสั่งแล้วส่งเลย ไม่รอ final
+    if (final || parseCommand(shown)) {
       handled = true;
-      handleFinal(final.trim());
-      try { r.stop(); } catch (e) {}     // ได้ผลแล้วสั่งจบเอง ไม่รอให้ Android ส่ง onend
-      clearTimeout(watchdog);
-      watchdog = setTimeout(() => { if (rec === r) finishRound(); }, 1200); // กัน onend ไม่มา
+      handleFinal(shown);
+      try { rec.stop(); } catch (_) {}   // หยุดฟังทันที รอบหน้าจะได้เริ่มไว
     }
   };
-  r.onerror = e => {
-    hadError = true;
-    const msg = {
-      "not-allowed": "ไม่ได้รับอนุญาตใช้ไมค์ (ตรวจสอบสิทธิ์เบราว์เซอร์และ HTTPS)",
-      "service-not-allowed": "ไม่ได้รับอนุญาตใช้บริการรู้จำเสียง",
-      "no-speech": "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์และชัดเจนขึ้น",
-      "audio-capture": "ไม่พบอุปกรณ์ไมโครโฟน",
-      "network": "ระบบรู้จำเสียงขัดข้องจากเครือข่าย",
-      "language-not-supported": "ไม่รองรับภาษาที่เลือก",
-    }[e.error] || ("ข้อผิดพลาดของไมค์: " + e.error);
-    if (e.error === "not-allowed" || e.error === "service-not-allowed") keepGoing = false;
-    if (e.error !== "aborted") $("state").innerHTML = `<span class="bad">${msg}</span>`;
-  };
-  r.onend = () => { if (rec === r) finishRound(); };
 
-  function finishRound() {
+  rec.onerror = e => {
+    hadError = true;
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") keepGoing = false;
+    if (e.error !== "aborted") {
+      $("state").innerHTML = `<span class="bad">${ERR_MSG[e.error] || ("ข้อผิดพลาดของไมค์: " + e.error)}</span>`;
+    }
+  };
+
+  rec.onend = () => {
     clearTimeout(watchdog);
-    rec = null; listening = false; setMic();
+    listening = false; setMic();
     if (!handled && lastText) { handled = true; handleFinal(lastText); }
     else if (!gotResult && !hadError && !keepGoing) {
       $("state").innerHTML = '<span class="bad">จบการฟังโดยไม่ได้ข้อความ ลองใหม่อีกครั้ง</span>';
     }
-    if (keepGoing) setTimeout(() => { if (keepGoing && !listening) startListen(); }, 300);
-  }
+    if (keepGoing) setTimeout(() => { if (keepGoing && !listening) startListen(); }, 150);
+  };
+  return rec;
+}
 
+function startListen(retry) {
+  if (!SR) { $("state").innerHTML = '<span class="bad">เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome)</span>'; return; }
+  const r = getRec();
+  r.lang = $("lang").value;
+  handled = false; lastText = ""; gotResult = false; hadError = false;
+  $("heard").textContent = "—";
   try {
     r.start();
     listening = true; setMic();
-    // กันค้างสูงสุด 15 วินาที ถ้า onend ไม่มาก็รีเซ็ตเอง
-    watchdog = setTimeout(() => { if (rec === r) finishRound(); }, 15000);
+    clearTimeout(watchdog);
+    // กันค้าง: ถ้า onend ไม่มาภายใน 10 วินาที บังคับรีเซ็ต
+    watchdog = setTimeout(() => {
+      try { r.abort(); } catch (_) {}
+      listening = false; setMic();
+    }, 10000);
   } catch (e) {
-    killRec();
-    if (!retry) setTimeout(() => startListen(true), 250);   // ไมค์รอบก่อนยังไม่ปล่อย ลองใหม่ครั้งเดียว
+    // start ซ้อนตอนรอบก่อนยังไม่จบ: abort แล้วลองใหม่ครั้งเดียว
+    try { r.abort(); } catch (_) {}
+    listening = false; setMic();
+    if (!retry) setTimeout(() => startListen(true), 300);
     else $("state").innerHTML = '<span class="bad">เริ่มฟังไม่ได้: ' + e.message + '</span>';
   }
 }
@@ -716,9 +721,8 @@ function handleFinal(text) {
 $("mic").onclick = () => {
   if (listening) {
     keepGoing = false;
-    try { rec && rec.stop(); } catch (e) {}      // หยุดแบบเก็บข้อความที่ได้ยินไว้
-    clearTimeout(watchdog);
-    watchdog = setTimeout(killRec, 1500);        // ถ้า 1.5 วิยังไม่จบ บังคับรีเซ็ต
+    try { rec.stop(); } catch (_) {}
+    setTimeout(() => { if (listening) { try { rec.abort(); } catch (_) {} listening = false; setMic(); } }, 1500);
   } else {
     keepGoing = $("cont").checked;
     startListen();
