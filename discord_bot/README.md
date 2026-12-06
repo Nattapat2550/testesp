@@ -1,231 +1,94 @@
 # Pickup Robot Discord Monitor
 
-A Discord monitoring bot for the Voice-Driven
-Autonomous Mobile Manipulator with AI-Based
-Obstacle Avoidance project.
+The bot reads the pickup robot’s status and telemetry from Firebase Realtime Database and sends abnormal-condition and recovery alerts to Discord. It also provides `/ping`, `/status`, and `/sensors`. Its Firebase access is read-only, and the robot’s local safety system operates independently.
 
-The bot retrieves robot telemetry and status from
-Firebase Realtime Database and automatically
-notifies users when abnormal conditions occur.
+## Install and run
 
-## Features
-
-- Robot gateway status monitoring
-- Sensor telemetry monitoring
-- Emergency stop notifications
-- Obstacle detection notifications
-- Stale gateway and sensor data detection
-- Firebase connection failure notifications
-- Recovery notifications
-- Duplicate alert prevention
-- Persistent alert states using SQLite
-- Automatic Firebase authentication token refresh
-
-## Architecture
-
-ESP32 Gateway
-|
-v
-Firebase Realtime Database
-|
-v
-Python Discord Bot
-|
-v
-Discord Server
-
-The bot only reads Firebase data. It does not
-send commands to or directly control the robot.
-
-## Technologies
-
-- Python
-- uv
-- discord.py
-- aiohttp
-- python-dotenv
-- SQLite
-- Firebase Realtime Database
-
-## Installation
-
-Navigate to the Discord bot directory:
-
-```bash
-cd discord_bot
-```
-
-Install the locked dependencies:
-
-```bash
-uv sync --locked
-```
-
-## Configuration
-
-Copy `.env.example` to `.env`.
-
-For Windows PowerShell:
+Use **Python 3.14** and **uv**. The bot has its own dependency lockfile and virtual environment. Run these commands from the repository root.
 
 ```powershell
-Copy-Item .env.example .env
+cd discord_bot
+uv sync --locked
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 ```
 
-Configure the following environment variables:
+Fill in the new `.env` before starting the bot. Keep it private. An existing `.env` should be edited in place with the required settings.
 
-| Variable                 | Description                      |
-| ------------------------ | -------------------------------- |
-| DISCORD_TOKEN            | Discord bot authentication token |
-| DISCORD_ALERT_CHANNEL_ID | Notification channel ID          |
-| FIREBASE_API_KEY         | Firebase project API key         |
-| FIREBASE_DB_URL          | Firebase database URL            |
-| FIREBASE_EMAIL           | Firebase authentication email    |
-| FIREBASE_PASSWORD        | Firebase authentication password |
+1. In the Discord Developer Portal, install the application in your server with the `bot` and `applications.commands` scopes. Copy the bot token and the destination’s numeric channel ID. A server text channel is the simplest destination.
+2. Grant the bot **View Channel**, **Send Messages**, and **Embed Links** in the destination. Threads require **Send Messages in Threads** in place of **Send Messages**. Allow the intended users to use application commands. The bot uses default intents.
+3. Ask the Firebase maintainer for a dedicated Email/Password identity and the project’s web API key and HTTPS Realtime Database URL. Limit the bot identity to reads of `/status/gateway` and `/telemetry/latest` in the project’s Security Rules. Use a separate identity from writers and administrators.
 
-Obtain authorized credentials from the project team.
-Use a dedicated read-only Firebase account if available.
+[Discord app setup](https://docs.discord.com/developers/quick-start/getting-started) · [Discord permissions](https://docs.discord.com/developers/topics/permissions) · [Firebase Auth REST API](https://firebase.google.com/docs/reference/rest/auth)
 
-Never commit or publicly share the `.env` file.
-
-## Running the Bot
-
-```bash
-uv run main.py
+```powershell
+uv run --locked python main.py
 ```
 
-The bot must remain running to provide automatic
-monitoring and notifications.
+Run **one bot instance** with one SQLite database. Keep the process running on a host with Internet access for continuous monitoring. Press `Ctrl+C` to stop it. If `/status` shows a failed monitor, inspect the logs and restart the process after resolving the issue.
 
-Run only one monitoring instance at a time.
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | Required | Bot token from the Discord Developer Portal |
+| `DISCORD_ALERT_CHANNEL_ID` | Required | Positive numeric ID of the destination channel or thread |
+| `FIREBASE_API_KEY` | Required | Firebase project’s web API key |
+| `FIREBASE_DB_URL` | Required | HTTPS Realtime Database root URL without credentials, path, query, or fragment |
+| `FIREBASE_EMAIL` | Required | Dedicated Firebase Auth account email |
+| `FIREBASE_PASSWORD` | Required | Firebase Auth account password |
+| `GATEWAY_TIMEOUT_SECONDS` | `30` | Maximum gateway sample age, inclusive |
+| `SENSOR_TIMEOUT_SECONDS` | `40` | Maximum age of a sensor node’s sample, inclusive |
+| `EXPECTED_SENSOR_NODES` | Empty | Comma-separated Firebase node IDs confirmed for your deployment |
+| `SENSOR_STARTUP_GRACE_SECONDS` | `40` | Time after the monitor starts before first alerting on absent expected nodes. Set `0` to alert on the first successful telemetry read. |
 
-Press Ctrl+C to stop the bot.
+Process environment variables take precedence over `.env`. Timing values are finite seconds. Freshness timeouts must be positive and startup grace can be zero. With no expected IDs configured, the monitor discovers nodes from Firebase and remembers previously observed IDs in SQLite.
 
-## Slash Commands
+## Firebase payloads and slash commands
 
-| Command  | Description                    |
-| -------- | ------------------------------ |
-| /ping    | Check Discord bot connectivity |
-| /status  | Display robot gateway status   |
-| /sensors | Display latest sensor readings |
+| Path | Expected JSON |
+| --- | --- |
+| `/status/gateway` | Object with `ts` in Unix seconds and Boolean `estop` and `obstacle`. Optional display fields are `wifi_rssi`, `uptime_s`, `free_heap`, and `buffered_items`. |
+| `/telemetry/latest` | Object keyed by node ID. Each node includes `ts` in Unix seconds and may include `seq`, `temp_c`, `ldr_raw`, `pitch_deg`, `roll_deg`, `ultrasonic_cm`, `hw485_a0`, and `hw485_d0`. |
 
-## Automatic Notifications
+The standalone `firebase.py` diagnostic also checks `/commands/last_ack`. Use a separate diagnostic identity with read permission for that path if you need the check.
 
-The bot monitors the following conditions:
+| Command | Result |
+| --- | --- |
+| `/ping` | Shows Discord Gateway latency when available. |
+| `/status` | Shows gateway freshness, reported safety flags, and polling and delivery health. |
+| `/sensors` | Shows each usable sensor record, its freshness and validated readings. A valid sample older than 15 seconds may be labeled delayed until it crosses the configured stale threshold. |
 
-- Emergency stop activation and recovery
-- Obstacle detection and recovery
-- Stale gateway status and recovery
-- Stale sensor telemetry and recovery
-- Firebase connection failure and recovery
+The monitor reads gateway and telemetry independently. It alerts on emergency-stop and obstacle transitions, missing or malformed safety flags in fresh gateway data, stale or missing samples, malformed telemetry, and Firebase read failures and recovery. An invalid safety flag leaves the prior alert state intact. Invalid, future, or missing timestamps are treated as stale or unknown. Use synchronized clocks on the producer and bot host. Known nodes that disappear can alert immediately on a successful telemetry read. The startup grace applies to expected IDs with no prior state and no record in the current telemetry response.
 
-Repeated notifications are suppressed while
-the same abnormal condition remains active.
+The poll loop sleeps five seconds between iterations. Firebase reads, SQLite operations, and Discord delivery add to that time. The gateway default increased from 15 to 30 seconds because the checked-in firmware alternates gateway and telemetry writes and can wait up to about 10 seconds between attempts during continuous motion. This can leave about 20 seconds between gateway updates before network delay. The sensor timeout remains 40 seconds. Check the actual deployed cadence before adjusting either threshold. [Gateway firmware](../main_wheel_servo_sensor_firebase/main_wheel_servo_sensor_firebase.ino#L814)
 
-## Monitoring Configuration
+The bot signs in using Firebase Auth, refreshes tokens before expiry, and retries a database read once after an HTTP `401`. A definitively rejected refresh token triggers one new sign-in attempt. Explicit sign-in rejections pause new sign-in attempts for 30 seconds. Temporary connection errors preserve cached credentials for retry. Auth and database requests use HTTPS and reject redirects.
 
-| Parameter                 | Value      |
-| ------------------------- | ---------- |
-| Polling interval          | 5 seconds  |
-| Gateway freshness timeout | 15 seconds |
-| Sensor freshness timeout  | 40 seconds |
+## Notification delivery and SQLite
 
-The polling interval excludes network request time.
+The monitor atomically writes the newest observed alert state and its notification text to `alerts.db` in `discord_bot/`. It sends queued rows in observation order and deletes a batch only after Discord accepts it. Batches respect the Discord embed description limit. Failed batches and later alerts stay queued for retry, including after a process restart. `/status` and the logs show delivery and storage failures. Long outages can grow the queue, so check available disk space on the host. [Discord embed limits](https://docs.discord.com/developers/resources/message#embed-limits)
 
-The freshness thresholds follow the existing
-project dashboard's monitoring conventions.
+An existing database gains the queue table on startup and retains its saved alert states. Follow these steps when moving to another host.
 
-These are monitoring thresholds, not physical
-robot safety thresholds.
+1. Stop the old bot and wait for it to exit. Keep the new bot stopped while copying.
+2. Back up `discord_bot/alerts.db`, then copy it to the new host’s `discord_bot/`. If any SQLite journal or WAL sidecar files remain after shutdown, keep them with the database or use a consistent SQLite backup. Never copy a live database as a regular file.
+3. Supply credentials separately. Confirm the new host uses the same robot Firebase project and intended Discord destination before starting it. Pending alerts go to the destination configured at startup.
 
-## Firebase Data Sources
+Delivery is **at least once for durably queued alerts when storage is intact and Discord eventually accepts delivery**. A crash after Discord accepts a send, a timeout with an ambiguous result, or running multiple instances can produce duplicates. Polling only the latest snapshot can miss faults that start and clear between reads or while the bot is stopped. A stale heartbeat can reflect Wi-Fi, Firebase, clock, or publisher problems.
 
-| Path              | Purpose                         |
-| ----------------- | ------------------------------- |
-| /status/gateway   | Gateway status and safety flags |
-| /telemetry/latest | Latest sensor measurements      |
+## Testing and verification
 
-## Project Structure
+Run the simulated suite from `discord_bot/`.
 
-```text
-discord_bot/
-├── main.py
-├── firebase.py
-├── monitor.py
-├── storage.py
-├── tests/
-│   ├── __init__.py
-│   └── test_monitor.py
-├── .env.example
-├── .gitignore
-├── .python-version
-├── pyproject.toml
-├── uv.lock
-└── README.md
-```
-
-### File Responsibilities
-
-- main.py: Discord client and slash commands.
-- firebase.py: Firebase authentication and REST reads.
-- monitor.py: Background monitoring and alert detection.
-- storage.py: Persistent alert state management.
-- tests/: Automated simulated monitoring tests.
-
-## Alert Persistence
-
-The bot automatically creates a local SQLite database
-named `alerts.db`.
-
-This database remembers previous abnormal conditions
-and prevents repeated alerts after ordinary restarts.
-
-The database and its runtime files are excluded from
-Git.
-
-## Testing
-
-Run automated tests with:
-
-```bash
+```powershell
 uv run python -m unittest discover -s tests -v
 ```
 
-The tests simulate:
+With the locked dependencies already synced, use `uv run --offline --no-sync python -m unittest discover -s tests -v` to keep uv offline as well. The suite uses mock Discord and Firebase clients, fake credentials, and temporary SQLite databases. It exercises delivery failures, restarts, ordering, partial batches, storage failures, auth retry and concurrency, status and sensor responses, and malformed or stale data.
 
-- Normal operating conditions
-- Emergency stop and recovery
-- Obstacle detection and recovery
-- Gateway and sensor staleness and recovery
-- Firebase connection failure and recovery
-- Alert persistence across restarts
+All 40 offline tests passed on Python 3.14.7 for this revision. Live Discord delivery with this revision, team Firebase access rules, device behavior, and physical alert timing still require verification.
 
-Tests use mocked Firebase responses, a mocked Discord
-channel, and a temporary SQLite database.
+## Firmware and infrastructure follow-up
 
-No physical robot is required.
-
-## Verification Status
-
-- Discord connectivity: Verified
-- Firebase authentication and reads: Verified
-- Slash commands: Verified
-- Automatic stale-data notifications: Verified
-- Duplicate prevention: Verified
-- SQLite restart persistence: Verified
-- Automated monitoring tests: 6/6 passed
-- Live hardware fault and recovery testing: Pending
-- Live Firebase token expiration testing: Pending
-
-## Limitations
-
-- Monitoring requires an active bot process.
-- Internet connectivity is required.
-- Short events between polling cycles may be missed.
-- Stale Firebase data does not necessarily mean
-  the robot has physically disconnected.
-- Exactly-once notification delivery is not guaranteed
-  during crashes or multiple running instances.
-- The bot is a monitoring tool, not a safety controller.
-
-The robot's local safety system must operate
-independently of Discord and Firebase.
+- The checked-in Firebase producer hardcodes `estop = false`. The firmware team must publish the real E-stop state and verify activation and reset on hardware.
+- The firmware can publish `obstacle = false` after an invalid ultrasonic measurement. The bot reports the flag it receives. The firmware team must distinguish clear from invalid or unavailable.
+- Confirm the physical sensor IDs, heartbeat cadence during motion, and recovery behavior before configuring expected nodes. The checked-in publisher uses `robot_main`.
+- Have the Firebase maintainer confirm the read-only rules. Have the project team confirm whether the bot account satisfies the proposal’s webhook design. If the project requires replay of brief faults, the producer needs a durable event feed.
