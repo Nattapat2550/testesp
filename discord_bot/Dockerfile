@@ -15,4 +15,3 @@ COPY docker_entrypoint.py /usr/local/bin/discord-bot-entrypoint.py
 ENV HOME=/var/lib/discord-bot
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/python", "-I", "-S", "-B", "/usr/local/bin/discord-bot-entrypoint.py"]
-CMD ["/app/.venv/bin/python", "-u", "-B", "main.py"]

@@ -1,11 +1,11 @@
 import os
 import stat
-import sys
 
 
 BOT_UID = 10001
 BOT_GID = 10001
 RAILWAY_DB_PATH = "/data/alerts.db"
+BOT_PYTHON = "/app/.venv/bin/python"
 
 
 def prepare_railway_volume():
@@ -30,4 +30,4 @@ if __name__ == "__main__":
         os.setuid(BOT_UID)
 
     os.environ["ALERT_DB_PATH"] = db_path
-    os.execvp(sys.argv[1], sys.argv[1:])
+    os.execv(BOT_PYTHON, [BOT_PYTHON, "-u", "-B", "/app/main.py"])
