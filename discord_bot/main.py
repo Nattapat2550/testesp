@@ -18,6 +18,7 @@ from telemetry import numeric_display, sample_age, sensor_nodes
 
 logger = logging.getLogger(__name__)
 SENSOR_DELAYED_AFTER = 15
+RECENT_UPDATE = "🟢 Recent update"
 SENSOR_FIELDS = {
     "temp_c": ("Temperature", "°C"),
     "ldr_raw": ("Light Sensor", ""),
@@ -45,6 +46,33 @@ def timestamp_display(data, age):
     return f"<t:{timestamp}:F>\n<t:{timestamp}:R>"
 
 
+
+def gateway_connection(fresh, estop, obstacle):
+    if not fresh:
+        return discord.Color.orange(), "⚠️ Stale or unknown"
+    if estop is True or obstacle is True:
+        return discord.Color.red(), RECENT_UPDATE
+    if estop is False and obstacle is False:
+        return discord.Color.green(), RECENT_UPDATE
+    return discord.Color.orange(), f"{RECENT_UPDATE} — incomplete status"
+
+
+def flag_display(value, active, clear):
+    if value is True:
+        return active
+    if value is False:
+        return clear
+    return "Unknown"
+
+
+def sensor_connection(age, timeout):
+    if age is None or age > timeout:
+        return "🔴 Stale or unknown", discord.Color.red()
+    if age > SENSOR_DELAYED_AFTER:
+        return "🟠 Delayed", discord.Color.orange()
+    return RECENT_UPDATE, discord.Color.green()
+
+
 class RobotBot(discord.Client):
     def __init__(self, settings, storage=None):
         super().__init__(intents=discord.Intents.default())
@@ -60,7 +88,7 @@ class RobotBot(discord.Client):
         self.monitor_health = MonitorHealth()
 
     async def setup_hook(self):
-        await self.firebase.start()
+        self.firebase.start()
         synced = await self.tree.sync()
         logger.info("Synced %d commands", len(synced))
         self.monitor_task = asyncio.create_task(
@@ -134,25 +162,18 @@ class RobotBot(discord.Client):
         fresh = age is not None and age <= self.settings.monitoring.gateway_timeout
         estop = data.get("estop") if fresh else None
         obstacle = data.get("obstacle") if fresh else None
-        if not fresh:
-            color, connection = discord.Color.orange(), "⚠️ Stale or unknown"
-        elif estop is True or obstacle is True:
-            color, connection = discord.Color.red(), "🟢 Recent update"
-        elif estop is False and obstacle is False:
-            color, connection = discord.Color.green(), "🟢 Recent update"
-        else:
-            color, connection = discord.Color.orange(), "🟢 Recent update — incomplete status"
+        color, connection = gateway_connection(fresh, estop, obstacle)
 
         embed = discord.Embed(title="🤖 Robot Gateway Status", description="Last reported data from Firebase", color=color)
         embed.add_field(name="Connection", value=connection, inline=False)
         embed.add_field(name="Monitoring", value=monitoring, inline=False)
         embed.add_field(
             name="Emergency Stop",
-            value="🔴 Active" if estop is True else "Reported inactive" if estop is False else "Unknown",
+            value=flag_display(estop, "🔴 Active", "Reported inactive"),
         )
         embed.add_field(
             name="Obstacle",
-            value="🔴 Detected" if obstacle is True else "Reported clear" if obstacle is False else "Unknown",
+            value=flag_display(obstacle, "🔴 Detected", "Reported clear"),
         )
         embed.add_field(name="Wi-Fi Signal", value=numeric_display(data.get("wifi_rssi"), "dBm"))
         embed.add_field(name="Uptime", value=numeric_display(data.get("uptime_s"), "s", nonnegative=True))
@@ -178,12 +199,7 @@ class RobotBot(discord.Client):
                 continue
 
             age = sample_age(readings)
-            if age is None or age > self.settings.monitoring.sensor_timeout:
-                connection, color = "🔴 Stale or unknown", discord.Color.red()
-            elif age > SENSOR_DELAYED_AFTER:
-                connection, color = "🟠 Delayed", discord.Color.orange()
-            else:
-                connection, color = "🟢 Recent update", discord.Color.green()
+            connection, color = sensor_connection(age, self.settings.monitoring.sensor_timeout)
 
             embed = discord.Embed(title=f"📡 Sensor Node: {node_id[:110]}", description=connection, color=color)
             for key, (name, unit) in SENSOR_FIELDS.items():

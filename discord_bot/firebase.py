@@ -44,7 +44,7 @@ class FirebaseClient:
         self.lock = asyncio.Lock()
         self.session = None
 
-    async def start(self):
+    def start(self):
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
 
     async def close(self):

@@ -24,7 +24,7 @@ class HSVRange:
     def __post_init__(self) -> None:
         if len(self.low) != 3 or len(self.high) != 3 or any(
             type(lo) is not int or type(hi) is not int or not 0 <= lo <= hi <= cap
-            for lo, hi, cap in zip(self.low, self.high, (179, 255, 255))
+            for lo, hi, cap in zip(self.low, self.high, (179, 255, 255), strict=True)
         ):
             raise ValueError("each HSV range must fit OpenCV H 0–179 and S/V 0–255")
 

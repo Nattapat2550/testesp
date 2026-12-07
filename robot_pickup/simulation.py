@@ -26,7 +26,7 @@ class SimulatedScene:
         self._lowered = False
         self._holding = False
         self._lifted = False
-        hsv = np.array([[[int((lo + hi) / 2) for lo, hi in zip(color.low, color.high)]]], dtype=np.uint8)
+        hsv = np.array([[[int((lo + hi) / 2) for lo, hi in zip(color.low, color.high, strict=True)]]], dtype=np.uint8)
         self._bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0, 0]
 
     def advance(self, motion: Command, dt: float) -> None:

@@ -5,6 +5,7 @@ from math import copysign, isfinite
 
 from robot_pickup.activity import ActivityRecorder
 from robot_pickup.communication.commands import ARM_COMMANDS, STOP, Command, CommandKind, CommandLink
+from robot_pickup.logging_utils import sanitized_exception
 from robot_pickup.models import Detection, DistanceReading, Scene, is_fresh
 from robot_pickup.sensors.association import TargetRanger
 from robot_pickup.sensors.distance import FilteredDistance
@@ -213,11 +214,14 @@ class PickupController:
         elif self.state is State.VERIFY:
             self._verify(now)
 
+        self._maintain_link(now)
+        return self._status(target, target_cm, reading.raw_cm)
+
+    def _maintain_link(self, now: float) -> None:
         if not self.terminal:
             self._link.keepalive(now)
             if self._link.fault is not None:
                 self.abort(now, self._link.fault)
-        return self._status(target, target_cm, reading.raw_cm)
 
     def _transition(self, state: State, now: float) -> None:
         LOG.info("%s -> %s", self.state.value, state.value)
@@ -239,7 +243,8 @@ class PickupController:
                                   target_label=self._target_label, result=result.value if result else None,
                                   reason=" ".join(reason.split())[:256] or None)
         except Exception as error:
-            LOG.error("Activity reporting failed (%s)", type(error).__name__)
+            LOG.exception("Activity reporting failed (%s)", type(error).__name__,
+                          exc_info=sanitized_exception(error))
         else:
             self._last_activity = activity
 

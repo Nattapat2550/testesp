@@ -125,19 +125,25 @@ class CommandLink:
                 self.fault = f"Arduino ACK timeout for {pending.command.kind.value}"
                 return
         for event in events:
-            if isinstance(event, Ack) and event.sequence in self._pending:
-                pending = self._pending.pop(event.sequence)
-                if not event.accepted:
-                    self.fault = f"Arduino rejected {pending.command.kind.value}"
-                    return
-            elif isinstance(event, ActionDone) and event.sequence == self._action_sequence:
-                if not event.success:
-                    self.fault = "Arduino reported an arm action failure"
-                    return
+            self._handle_event(event)
+            if self.fault is not None:
+                return
+
+    def _handle_event(self, event: Event) -> None:
+        if isinstance(event, Ack):
+            pending = self._pending.pop(event.sequence, None)
+            if pending is not None and not event.accepted:
+                self.fault = f"Arduino rejected {pending.command.kind.value}"
+            return
+        if event.sequence != self._action_sequence:
+            return
+        if isinstance(event, ActionDone):
+            if event.success:
                 self._done = event.sequence
-            elif isinstance(event, GripFeedback) and event.sequence == self._action_sequence:
-                if self.grip is None or event.measured_at >= self.grip.measured_at:
-                    self.grip = event
+            else:
+                self.fault = "Arduino reported an arm action failure"
+        elif isinstance(event, GripFeedback) and (self.grip is None or event.measured_at >= self.grip.measured_at):
+            self.grip = event
 
     def _send(self, command: Command, now: float) -> int | None:
         if self.fault is not None:
@@ -232,4 +238,5 @@ class MockArduino:
         return events
 
     def close(self) -> None:
+        # The mock owns no port or worker to close.
         pass

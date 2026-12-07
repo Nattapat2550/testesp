@@ -115,6 +115,18 @@ def _config_file(path: Path) -> Path:
     return resolved
 
 
+def parse_perception(perception):
+    if "colors" in perception:
+        colors = perception["colors"]
+        if not isinstance(colors, dict) or any(not isinstance(ranges, list) for ranges in colors.values()):
+            raise ValueError("colors must map labels to lists of HSV ranges")
+        perception["colors"] = tuple(
+            ColorClass(label, tuple(HSVRange(tuple(bounds["low"]), tuple(bounds["high"])) for bounds in ranges))
+            for label, ranges in colors.items()
+        )
+    return perception
+
+
 def load_config(path: Path | None) -> Config:
     if path is None:
         return Config()
@@ -125,15 +137,7 @@ def load_config(path: Path | None) -> Config:
     if any(not isinstance(section, dict) for section in data.values()):
         raise ValueError("configuration sections must be JSON objects")
 
-    perception = data.get("perception", {})
-    if "colors" in perception:
-        colors = perception["colors"]
-        if not isinstance(colors, dict) or any(not isinstance(ranges, list) for ranges in colors.values()):
-            raise ValueError("colors must map labels to lists of HSV ranges")
-        perception["colors"] = tuple(
-            ColorClass(label, tuple(HSVRange(tuple(bounds["low"]), tuple(bounds["high"])) for bounds in ranges))
-            for label, ranges in colors.items()
-        )
+    perception = parse_perception(data.get("perception", {}))
     target = data.get("target", {})
     if "labels" in target:
         labels = target["labels"]

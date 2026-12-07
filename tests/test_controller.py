@@ -36,7 +36,9 @@ class Rig:
     def arm_kinds(self):
         return [entry.command.kind for entry in self.arduino.history if entry.command.kind in ARM_COMMANDS]
 
-    def step(self, cm=25.0, objects=(object_at(),), update_range=True, observed_at=None):
+    def step(self, cm=25.0, objects=None, update_range=True, observed_at=None):
+        if objects is None:
+            objects = (object_at(),)
         self.now = round(self.now + 0.05, 8)
         if update_range:
             self.range.sample = DistanceSample(cm, self.now, cm is not None)
@@ -175,7 +177,7 @@ class ControllerTests(unittest.TestCase):
                  (False, State.RECOVER, PickupResult.FAILED))
         for feedback, terminal, result in cases:
             with self.subTest(feedback=feedback):
-                rig = Rig(MockArduino(on_action=lambda kind: feedback), verify_timeout_s=0.25)
+                rig = Rig(MockArduino(on_action=lambda _, feedback=feedback: feedback), verify_timeout_s=0.25)
                 rig.controller.activate(rig.now)
                 status = rig.reach(terminal, cm=11.0)
                 self.assertEqual(status.state, terminal)

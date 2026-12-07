@@ -104,7 +104,7 @@
     font-weight: 600;
     padding: 5px 10px;
     border-radius: 4px;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
   }
   .nav-tabs a.active {
     background: var(--card);
@@ -243,7 +243,7 @@
     background: var(--card);
     color: var(--fg);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
   }
   button:hover { background: var(--surface-sub); border-color: var(--mut); }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -423,24 +423,12 @@
   </section>
 </main>
 
-<script>
-/* =====================================================================
-   CONFIG ← ใส่ค่าให้ตรงกับหน้าสั่งเสียง (index.html)
-   ห้ามใส่รหัสผ่านที่นี่
-   ===================================================================== */
-const CONFIG = {
-  API_KEY: "__API_KEY__",
-  DB_URL:  "__DB_URL__",
-  EMAIL:   "__EMAIL__",
-};
-/* ===================================================================== */
+<script type="module">
+import { createFirebaseClient, loadFirebaseConfig, store } from "./firebase-browser.js";
 
+const config = await loadFirebaseConfig();
+const { signIn, refreshToken, request, signOut } = createFirebaseClient(config);
 const $ = id => document.getElementById(id);
-const store = {
-  get(k){ try { return localStorage.getItem(k) || ""; } catch(e){ return ""; } },
-  set(k,v){ try { localStorage.setItem(k,v); } catch(e){} },
-  del(k){ try { localStorage.removeItem(k); } catch(e){} }
-};
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -448,63 +436,17 @@ function el(tag, cls, text) {
   return e;
 }
 
-/* ---------- Auth ---------- */
-let idToken = "", tokenExp = 0;
+const dbGet = (path, extra) => request("GET", path, undefined, extra);
+const dbPost = (path, body) => request("POST", path, body);
 
-async function signIn(email, password) {
-  const r = await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + encodeURIComponent(CONFIG.API_KEY),
-    { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ email, password, returnSecureToken:true }) });
-  const j = await r.json();
-  if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
-  idToken = j.idToken;
-  tokenExp = Date.now() + (Number(j.expiresIn) || 3600) * 1000 - 5*60*1000;
-  store.set("rt", j.refreshToken);
+function showLogin() {
+  setAutoCapture(false);
+  $("mainCard").hidden = true;
+  $("loginCard").hidden = false;
+  $("logout").hidden = true;
+  $("email").value = store.get("email");
+  stopPolling();
 }
-async function refreshToken() {
-  const rt = store.get("rt");
-  if (!rt) { const e = new Error("ยังไม่ได้ล็อกอิน"); e.fatal = true; throw e; }
-  const r = await fetch("https://securetoken.googleapis.com/v1/token?key=" + encodeURIComponent(CONFIG.API_KEY),
-    { method:"POST", headers:{ "Content-Type":"application/x-www-form-urlencoded" },
-      body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(rt) });
-  const j = await r.json();
-  if (!r.ok) { const e = new Error((j.error && j.error.message) || ("HTTP " + r.status)); e.fatal = true; throw e; }
-  idToken = j.id_token;
-  tokenExp = Date.now() + (Number(j.expires_in) || 3600) * 1000 - 5*60*1000;
-  if (j.refresh_token) store.set("rt", j.refresh_token);
-}
-async function ensureToken() { if (!idToken || Date.now() > tokenExp) await refreshToken(); }
-
-function getDatabaseBaseUrl() {
-  const url = CONFIG.DB_URL.trim();
-  let end = url.length;
-  while (end > 0 && url[end - 1] === "/") end--;
-  return url.slice(0, end);
-}
-
-async function dbGet(path, extra) {
-  const base = getDatabaseBaseUrl();
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await ensureToken();
-    const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken) + (extra ? "&" + extra : ""));
-    if (r.status === 401 && attempt === 0) { idToken = ""; continue; }
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    return r.json();
-  }
-}
-
-async function dbPost(path, body) {
-  const base = getDatabaseBaseUrl();
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await ensureToken();
-    const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken),
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    if (r.status === 401 && attempt === 0) { idToken = ""; continue; }
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    return r.json();
-  }
-}
-
-function showLogin() { $("mainCard").hidden = true; $("loginCard").hidden = false; $("logout").hidden = true; $("email").value = CONFIG.EMAIL || store.get("email"); stopPolling(); }
 function showMain()  { $("loginCard").hidden = true; $("mainCard").hidden = false; $("logout").hidden = false; startPolling(); }
 
 $("loginBtn").onclick = async () => {
@@ -513,7 +455,7 @@ $("loginBtn").onclick = async () => {
   try { await signIn(email, $("pass").value); store.set("email", email); $("pass").value = ""; showMain(); }
   catch (e) { $("loginMsg").textContent = "ล็อกอินไม่สำเร็จ: " + e.message; }
 };
-$("logout").onclick = () => { AUTO.on = false; store.del("rt"); idToken = ""; showLogin(); };
+$("logout").onclick = () => { signOut(); showLogin(); };
 
 /* ---------- ปุ่มสั่งถ่ายภาพ ESP32-CAM ---------- */
 let lastCamKey = "";
@@ -546,7 +488,7 @@ $("snapBtn").onclick = async () => {
 /* ---------- โหมดถ่ายต่อเนื่อง ----------
    ส่งคำสั่งถ่าย -> รอจนภาพใหม่มาถึง (หรือหมดเวลา) -> พักนิดหนึ่ง -> ถ่ายใหม่
    มีคำสั่งค้างทีละ 1 อันเท่านั้น จะได้ไม่ท่วมคิว commands/pending */
-const AUTO = { on: false, gapMs: 0, timeoutMs: 4000, pollMs: 250 };
+const AUTO = { run: null, gapMs: 0, timeoutMs: 4000, pollMs: 250 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // เช็กว่าภาพใหม่มาหรือยัง แบบเบา ๆ: ขอแค่ ts (ไม่โหลดภาพ) ถ้า ts เปลี่ยนค่อยโหลดภาพเต็ม
@@ -562,48 +504,63 @@ async function camChanged(beforeTs, beforeKey) {
   return false;
 }
 
-async function autoLoop() {
-  let frames = 0, t0 = Date.now(), sumRtt = 0;
-  let curTs = await dbGet("/camera/latest/ts");
-  while (AUTO.on) {
-    try {
-      const before = lastCamKey, tSend = Date.now();
-      await sendCapture("dashboard_auto");
-      const deadline = Date.now() + AUTO.timeoutMs;
-      let got = false;
-      while (AUTO.on && Date.now() < deadline) {
-        await sleep(AUTO.pollMs);
-        if (await camChanged(curTs, before)) { got = true; break; }
-      }
-      if (got) {
-        frames++;
-        sumRtt += Date.now() - tSend;
-        const [cam, det, ann] = await Promise.all([
-          dbGet("/camera/latest"), dbGet("/vision/result"), dbGet("/vision/annotated")
-        ]);
-        curTs = cam && cam.ts;
-        renderCamera(cam, ann);
-        renderDetection(det);
-      }
-      const fps = frames / ((Date.now() - t0) / 1000);
-      const rtt = frames ? Math.round(sumRtt / frames) : 0;
-      $("autoBtn").textContent = "■ หยุด (" + frames + " ภาพ, " + fps.toFixed(2) + " fps, สั่ง→ได้ภาพ ~" + rtt + " ms)";
-      if (AUTO.gapMs) await sleep(AUTO.gapMs);
-    } catch (e) {
-      showErr(e);
-      await sleep(1000);
-    }
-  }
+
+function autoActive(run) {
+  return AUTO.run === run;
 }
 
-$("autoBtn").onclick = () => {
-  AUTO.on = !AUTO.on;
+async function waitForFrame(run, before, deadline) {
+  if (!autoActive(run) || Date.now() >= deadline) return false;
+  await sleep(AUTO.pollMs);
+  if (!autoActive(run)) return false;
+  if (await camChanged(run.ts, before)) return true;
+  return waitForFrame(run, before, deadline);
+}
+
+function showCaptureRate(run) {
+  const fps = run.frames / ((Date.now() - run.started) / 1000);
+  const rtt = run.frames ? Math.round(run.sumRtt / run.frames) : 0;
+  $("autoBtn").textContent = "■ หยุด (" + run.frames + " ภาพ, " + fps.toFixed(2) + " fps, สั่ง→ได้ภาพ ~" + rtt + " ms)";
+}
+
+async function captureNext(run) {
+  if (!autoActive(run)) return;
+  let delay = AUTO.gapMs;
+  try {
+    if (run.ts === undefined) run.ts = await dbGet("/camera/latest/ts");
+    if (!autoActive(run)) return;
+    const before = lastCamKey;
+    const sentAt = Date.now();
+    await sendCapture("dashboard_auto");
+    if (await waitForFrame(run, before, Date.now() + AUTO.timeoutMs)) {
+      run.frames++;
+      run.sumRtt += Date.now() - sentAt;
+      const [cam, det, ann] = await Promise.all([
+        dbGet("/camera/latest"), dbGet("/vision/result"), dbGet("/vision/annotated"),
+      ]);
+      if (!autoActive(run)) return;
+      run.ts = cam?.ts ?? null;
+      renderCamera(cam, ann);
+      renderDetection(det);
+    }
+    if (autoActive(run)) showCaptureRate(run);
+  } catch (error) {
+    if (autoActive(run)) showErr(error);
+    delay = 1000;
+  }
+  if (autoActive(run)) setTimeout(() => captureNext(run), delay);
+}
+
+function setAutoCapture(enabled) {
+  AUTO.run = enabled ? { started: Date.now(), frames: 0, sumRtt: 0 } : null;
   const btn = $("autoBtn");
-  btn.classList.toggle("on", AUTO.on);
-  btn.textContent = AUTO.on ? "■ หยุด" : "▶ ถ่ายต่อเนื่อง + Detect";
-  $("snapBtn").disabled = AUTO.on;
-  if (AUTO.on) autoLoop();
-};
+  btn.classList.toggle("on", enabled);
+  btn.textContent = enabled ? "■ หยุด" : "▶ ถ่ายต่อเนื่อง + Detect";
+  $("snapBtn").disabled = enabled;
+  if (AUTO.run) captureNext(AUTO.run);
+}
+
+$("autoBtn").onclick = () => setAutoCapture(AUTO.run === null);
 
 function renderCamera(cam, ann) {
   if (!cam || !cam.img) return;
@@ -631,7 +588,9 @@ function renderDetection(det) {
   const age = Math.floor(Date.now() / 1000) - (det.done_at || 0);
   const stale = age > 15 ? "  (ผลเก่า " + age + " วิ — worker อาจไม่ได้รัน)" : "";
   if (det.found) {
-    const side = det.cx < -0.15 ? "ซ้าย" : det.cx > 0.15 ? "ขวา" : "กลาง";
+    let side = "กลาง";
+    if (det.cx < -0.15) side = "ซ้าย";
+    if (det.cx > 0.15) side = "ขวา";
     box.textContent = "Detection: เจอ " + det.label + " " + Math.round(det.conf * 100) + "% | อยู่" + side +
       " (cx " + det.cx + ", cy " + det.cy + ") | area " + det.area + " | " + det.infer_ms + " ms" + stale;
     box.style.color = stale ? "var(--mut)" : "#3fb950";
@@ -657,7 +616,8 @@ function ageInfo(ts, okLimit, warnLimit) {
   if (!ts) return { text: "ไม่มีข้อมูล", cls: "bad" };
   const age = Math.max(0, Math.round(now() - ts));
   const text = age < 60 ? age + " วินาทีที่แล้ว" : Math.round(age / 60) + " นาทีที่แล้ว";
-  return { text, cls: age <= okLimit ? "ok" : (age <= warnLimit ? "warn" : "bad"), age };
+  const cls = age > warnLimit ? "bad" : "warn";
+  return { text, cls: age <= okLimit ? "ok" : cls, age };
 }
 function addRow(parent, k, v, cls) {
   const r = el("div", "row");
@@ -665,7 +625,10 @@ function addRow(parent, k, v, cls) {
   r.appendChild(el("span", cls || "", v));
   parent.appendChild(r);
 }
-function fmt(v) { return typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(1)) : String(v); }
+function fmt(value) {
+  if (typeof value !== "number" || Number.isInteger(value)) return String(value);
+  return value.toFixed(1);
+}
 function fmtUptime(s) { s = Math.floor(s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h} ชม. ${m} นาที` : `${m} นาที ${s % 60} วินาที`; }
 
 let latestCache = {};
@@ -698,7 +661,9 @@ function renderStatus(st) {
 function renderAck(ack) {
   const box = $("ack"); box.textContent = "";
   if (!ack) { addRow(box, "สถานะ", "ยังไม่มีประวัติคำสั่ง"); return; }
-  const cls = ack.status === "executed" ? "ok" : (ack.status === "rejected" ? "bad" : "warn");
+  let cls = "warn";
+  if (ack.status === "executed") cls = "ok";
+  if (ack.status === "rejected") cls = "bad";
   addRow(box, "คำสั่ง (Action)", ack.action || "-");
   addRow(box, "ผลลัพธ์ (Status)", ack.status || "-", cls);
   if (ack.reason) addRow(box, "สาเหตุ (Reason)", ack.reason);
@@ -824,7 +789,7 @@ $("selMetric").onchange = () => refreshChart().catch(showErr);
 /* ---------- วนดึงข้อมูล ---------- */
 let timer = null, busy = false, tickCount = 0;
 function showErr(e) {
-  if (e && e.fatal) { store.del("rt"); showLogin(); return; }
+  if (e && e.fatal) { signOut(); showLogin(); return; }
   $("foot").textContent = "[SYNC ERROR] ดึงข้อมูลไม่สำเร็จ: " + (e && e.message ? e.message : e);
 }
 async function tick() {
@@ -855,15 +820,19 @@ async function tick() {
   finally { busy = false; }
 }
 function startPolling() { stopPolling(); tickCount = 0; tick(); timer = setInterval(tick, 2000); }
-function stopPolling() { if (timer) clearInterval(timer); timer = null; }
+function stopPolling() {
+  if (timer) clearInterval(timer);
+  timer = null;
+}
 
 /* ---------- เริ่มต้น ---------- */
-(async function boot() {
-  if (!CONFIG.API_KEY || !CONFIG.DB_URL) { $("configErr").hidden = false; return; }
+async function boot() {
+  if (!config) { $("configErr").hidden = false; return; }
   if (!store.get("rt")) { showLogin(); return; }
   try { await refreshToken(); showMain(); }
-  catch (e) { if (e.fatal) { store.del("rt"); showLogin(); } else { showMain(); } }
-})();
+  catch (e) { if (e.fatal) { signOut(); showLogin(); } else { showMain(); } }
+}
+await boot();
 </script>
 </body>
 </html>

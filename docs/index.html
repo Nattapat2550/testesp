@@ -104,7 +104,7 @@
     font-weight: 600;
     padding: 5px 10px;
     border-radius: 4px;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
   }
   .nav-tabs a.active {
     background: var(--surface);
@@ -167,7 +167,7 @@
     background: var(--surface);
     color: var(--fg);
     cursor: pointer;
-    transition: all 0.12s ease;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease, transform 0.12s ease;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -226,7 +226,7 @@
     height: 10px;
     border-radius: 50%;
     background: var(--mut);
-    transition: all 0.2s;
+    transition: background-color 0.2s, box-shadow 0.2s;
   }
   #mic.on {
     background: var(--bad-bg);
@@ -237,6 +237,9 @@
     background: var(--bad);
     box-shadow: 0 0 0 5px rgba(239, 68, 68, 0.25);
     animation: pulse 1.2s infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #mic.on .mic-dot { animation: none; }
   }
   @keyframes pulse {
     0%, 100% { opacity: 1; transform: scale(1); }
@@ -264,7 +267,7 @@
     font-size: 18px;
     font-weight: 600;
     letter-spacing: -0.01em;
-    word-break: break-word;
+    overflow-wrap: anywhere;
   }
   #state {
     font-size: 12px;
@@ -534,24 +537,12 @@
   </section>
 </main>
 
-<script>
-/* =====================================================================
-   CONFIG  ← แก้ตรงนี้ที่เดียว ใส่ค่าระหว่างเครื่องหมาย " "
-   ห้ามใส่รหัสผ่านที่นี่ เพราะหน้านี้เป็นสาธารณะ ใครเปิดก็เห็น
-   ===================================================================== */
-const CONFIG = {
-  API_KEY: "__API_KEY__",
-  DB_URL:  "__DB_URL__",
-  EMAIL:   "__EMAIL__",
-};
-/* ===================================================================== */
+<script type="module">
+import { createFirebaseClient, loadFirebaseConfig, store } from "./firebase-browser.js";
 
+const config = await loadFirebaseConfig();
+const { signIn, refreshToken, request, signOut } = createFirebaseClient(config);
 const $ = id => document.getElementById(id);
-const store = {
-  get(k){ try { return localStorage.getItem(k) || ""; } catch(e){ return ""; } },
-  set(k,v){ try { localStorage.setItem(k,v); } catch(e){} },
-  del(k){ try { localStorage.removeItem(k); } catch(e){} }
-};
 
 /* ---------- แปลงข้อความเป็นคำสั่ง ---------- */
 // ลำดับสำคัญ: "stop" อยู่บนสุดเพื่อให้คำสั่งหยุดถูกจับก่อนเสมอ
@@ -689,52 +680,7 @@ function parseCommands(text) {
 }
 //END_PARSE
 
-/* ---------- Firebase Auth (เก็บ refresh token ไว้ ไม่เก็บรหัสผ่าน) ---------- */
-let idToken = "", tokenExp = 0;
-
-async function signIn(email, password) {
-  const r = await fetch(
-    "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + encodeURIComponent(CONFIG.API_KEY),
-    { method:"POST", headers:{ "Content-Type":"application/json" },
-      body: JSON.stringify({ email, password, returnSecureToken:true }) });
-  const j = await r.json();
-  if (!r.ok) throw new Error((j.error && j.error.message) || ("HTTP " + r.status));
-  idToken = j.idToken;
-  tokenExp = Date.now() + (Number(j.expiresIn) || 3600) * 1000 - 5*60*1000;
-  store.set("rt", j.refreshToken);      // ครั้งต่อไปใช้ตัวนี้ล็อกอินเอง
-}
-
-async function refreshToken() {
-  const rt = store.get("rt");
-  if (!rt) { const e = new Error("ยังไม่ได้ล็อกอิน"); e.fatal = true; throw e; }
-  const r = await fetch("https://securetoken.googleapis.com/v1/token?key=" + encodeURIComponent(CONFIG.API_KEY),
-    { method:"POST", headers:{ "Content-Type":"application/x-www-form-urlencoded" },
-      body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(rt) });
-  const j = await r.json();
-  if (!r.ok) { const e = new Error((j.error && j.error.message) || ("HTTP " + r.status)); e.fatal = true; throw e; }
-  idToken = j.id_token;
-  tokenExp = Date.now() + (Number(j.expires_in) || 3600) * 1000 - 5*60*1000;
-  if (j.refresh_token) store.set("rt", j.refresh_token);
-}
-
-async function ensureToken() {
-  if (!idToken || Date.now() > tokenExp) await refreshToken();
-}
-
-async function db(method, path, body) {
-  const url = CONFIG.DB_URL.trim();
-  let end = url.length;
-  while (end > 0 && url[end - 1] === "/") end--;
-  const base = url.slice(0, end);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await ensureToken();
-    const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken),
-      { method, headers:{ "Content-Type":"application/json" }, body: body ? JSON.stringify(body) : undefined });
-    if (r.status === 401 && attempt === 0) { idToken = ""; continue; }   // token เสีย -> ขอใหม่แล้วลองอีกครั้ง
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    return r.json();
-  }
-}
+const db = request;
 
 /* ---------- แสดงหน้าต่าง ๆ ---------- */
 function setState(text, cls) {
@@ -745,7 +691,7 @@ function setState(text, cls) {
 function showLogin() {
   stopListen();
   $("mainCard").hidden = true; $("loginCard").hidden = false;
-  $("email").value = CONFIG.EMAIL || store.get("email");
+  $("email").value = store.get("email");
 }
 function showMain() { $("loginCard").hidden = true; $("mainCard").hidden = false; }
 
@@ -759,7 +705,7 @@ $("loginBtn").onclick = async () => {
     showMain();
   } catch (e) { $("loginMsg").textContent = "ล็อกอินไม่สำเร็จ: " + e.message; }
 };
-$("logout").onclick = () => { store.del("rt"); idToken = ""; showLogin(); };
+$("logout").onclick = () => { signOut(); showLogin(); };
 
 /* ---------- ส่งคำสั่ง ---------- */
 let lastAction = "", lastAt = 0;
@@ -927,6 +873,83 @@ function finishUtterance(instance, sid) {
   }, 1500);
 }
 
+function alternatives(result) {
+  return Array.from(result).slice(1)
+    .filter(alternative => alternative?.transcript)
+    .map(alternative => alternative.transcript.trim());
+}
+
+function acceptFinalResult(text, alts, instance, sid, utterance) {
+  if (!text) return false;
+  utterance.interim = "";
+  utterance.alternatives = [];
+  $("heard").textContent = text;
+  if (instance.continuous) {
+    handleFinal(text, alts);
+    return false;
+  }
+  if (!utterance.handled) {
+    utterance.handled = true;
+    handleFinal(text, alts);
+    finishUtterance(instance, sid);
+  }
+  return true;
+}
+
+function handleRecognitionResults(event, instance, sid, handled, utterance) {
+  const interim = [];
+  const interimAlts = [];
+  for (const result of Array.from(event.results).slice(event.resultIndex || 0)) {
+    if (!result?.[0]) continue;
+    const text = (result[0].transcript || "").trim();
+    if (result.isFinal) {
+      if (handled.has(result)) continue;
+      handled.add(result);
+      if (acceptFinalResult(text, alternatives(result), instance, sid, utterance)) return;
+    } else if (text) {
+      interim.push(text);
+      interimAlts.push(...alternatives(result));
+    }
+  }
+  if (interim.length) {
+    utterance.interim = interim.join(" ");
+    utterance.alternatives = interimAlts;
+    $("heard").textContent = utterance.interim;
+  }
+}
+
+function restartActiveRecognition(isRestart) {
+  const prev = activeRec;
+  if (stoppingRec) {
+    pendingStart = true;
+    setState("กำลังเตรียมไมโครโฟน…", "");
+    return;
+  }
+  const sid = ++recSession;
+  stoppingRec = true;
+  rec = null;
+  listening = false;
+  setMic();
+  setState("กำลังเตรียมไมโครโฟน…", "");
+  clearRecHandlers(prev);
+  prev.onend = () => {
+    if (sid !== recSession) return;
+    releaseActiveRec(prev);
+    restartTimer = setTimeout(() => {
+      if (sid === recSession) startListen(isRestart);
+    }, 150);
+  };
+  try { prev.abort(); } catch (e) {}
+  clearTimeout(stopTimer);
+  stopTimer = setTimeout(() => {
+    if (sid !== recSession) return;
+    clearRecHandlers(prev);
+    releaseActiveRec(prev);
+    startListen(isRestart);
+  }, 350);
+  return;
+}
+
 function startListen(isRestart = false) {
   if (!SR) { setState("เบราว์เซอร์นี้ไม่รองรับ Web Speech API (แนะนำ Chrome)", "bad"); return; }
   if (!window.isSecureContext) { setState("ต้องเปิดผ่าน HTTPS หรือ localhost เท่านั้น ไมโครโฟนจึงจะทำงานได้", "bad"); return; }
@@ -935,37 +958,7 @@ function startListen(isRestart = false) {
   restartTimer = null;
 
   // ถ้ายังมี instance เดิมกำลังปิดตัวอยู่ ให้รอจนปิดเสร็จก่อนเริ่มใหม่ (ป้องกันไมค์ค้าง/ชนกันบน Chrome/Android)
-  if (activeRec) {
-    const prev = activeRec;
-    if (stoppingRec) {
-      pendingStart = true;
-      setState("กำลังเตรียมไมโครโฟน…", "");
-      return;
-    }
-    const sid = ++recSession;
-    stoppingRec = true;
-    rec = null;
-    listening = false;
-    setMic();
-    setState("กำลังเตรียมไมโครโฟน…", "");
-    clearRecHandlers(prev);
-    prev.onend = () => {
-      if (sid !== recSession) return;
-      releaseActiveRec(prev);
-      restartTimer = setTimeout(() => {
-        if (sid === recSession) startListen(isRestart);
-      }, 150);
-    };
-    try { prev.abort(); } catch (e) {}
-    clearTimeout(stopTimer);
-    stopTimer = setTimeout(() => {
-      if (sid !== recSession) return;
-      clearRecHandlers(prev);
-      releaseActiveRec(prev);
-      startListen(isRestart);
-    }, 350);
-    return;
-  }
+  if (activeRec) { restartActiveRecognition(isRestart); return; }
 
   // หน่วงสั้น ๆ ให้ไมค์รอบก่อนปล่อยสนิทก่อนเริ่มรอบใหม่
   const sinceEnd = Date.now() - lastEndAt;
@@ -992,9 +985,9 @@ function startListen(isRestart = false) {
     $("heard").textContent = "—";
   }
 
-  let gotResult = false, hadError = false, utteranceHandled = false;
+  let gotResult = false, hadError = false;
   const handledResults = new WeakSet();
-  let lastInterim = "", lastInterimAlts = [];
+  const utterance = { interim: "", alternatives: [], handled: false };
 
   instance.onstart = () => {
     if (sid !== recSession) return;
@@ -1012,44 +1005,7 @@ function startListen(isRestart = false) {
   instance.onresult = e => {
     if (sid !== recSession) return;
     gotResult = true;
-    let interim = "", interimAlts = [];
-    const startIdx = e.resultIndex || 0;
-    for (let i = startIdx; i < e.results.length; i++) {
-      const r = e.results[i];
-      if (!r || !r[0]) continue;
-      const t = (r[0].transcript || "").trim();
-      if (r.isFinal) {
-        if (handledResults.has(r)) continue;
-        handledResults.add(r);
-        if (t) {
-          const alts = [];
-          for (let k = 1; k < r.length; k++) {
-            if (r[k] && r[k].transcript) alts.push(r[k].transcript.trim());
-          }
-          lastInterim = "";
-          lastInterimAlts = [];
-          $("heard").textContent = t;
-          if (!instance.continuous) {
-            if (utteranceHandled) return;
-            utteranceHandled = true;
-            handleFinal(t, alts);
-            finishUtterance(instance, sid);
-            return;
-          }
-          handleFinal(t, alts);
-        }
-      } else if (t) {
-        interim += (interim ? " " : "") + t;
-        for (let k = 1; k < r.length; k++) {
-          if (r[k] && r[k].transcript) interimAlts.push(r[k].transcript.trim());
-        }
-      }
-    }
-    if (interim) {
-      lastInterim = interim;
-      lastInterimAlts = interimAlts;
-      $("heard").textContent = interim;
-    }
+    handleRecognitionResults(e, instance, sid, handledResults, utterance);
   };
 
   instance.onerror = e => {
@@ -1082,10 +1038,11 @@ function startListen(isRestart = false) {
       listening = false;
       setMic();
     }
-    if (lastInterim && !utteranceHandled) {
-      const leftover = lastInterim, leftoverAlts = lastInterimAlts;
-      lastInterim = ""; lastInterimAlts = [];
-      utteranceHandled = true;
+    if (utterance.interim && !utterance.handled) {
+      const { interim: leftover, alternatives: leftoverAlts } = utterance;
+      utterance.interim = "";
+      utterance.alternatives = [];
+      utterance.handled = true;
       handleFinal(leftover, leftoverAlts);   // จบการฟังแล้ว ใช้ข้อความล่าสุดที่ได้ยิน (กรณี Android ไม่ส่ง final)
     } else if (!gotResult && !hadError && !keepGoing && !pendingStart) {
       setState("จบการฟังโดยไม่ได้ข้อความ ลองใหม่อีกครั้ง", "bad");
@@ -1098,7 +1055,8 @@ function startListen(isRestart = false) {
       return;
     }
     if (keepGoing) {
-      const delay = hadError ? 450 : (IS_ANDROID ? 350 : 250);
+      const platformDelay = IS_ANDROID ? 350 : 250;
+      const delay = hadError ? 450 : platformDelay;
       restartTimer = setTimeout(() => {
         if (keepGoing && sid === recSession) startListen(true);
       }, delay);
@@ -1123,11 +1081,23 @@ function startListen(isRestart = false) {
       return;
     }
     keepGoing = false;
-    const errText = (e && e.name === "NotAllowedError")
+    const errorDetail = e?.message || e;
+    const errText = (e?.name === "NotAllowedError")
       ? "เบราว์เซอร์ไม่อนุญาตเปิดไมค์อัตโนมัติ กรุณาแตะปุ่มไมค์เพื่อพูดคำสั่งถัดไป"
-      : ("เปิดไมค์ไม่สำเร็จ: " + (e && e.message ? e.message : e));
+      : ("เปิดไมค์ไม่สำเร็จ: " + errorDetail);
     setState(errText, "bad");
   }
+}
+
+async function sendVoiceSequence(matches, matchedFrom) {
+  let okCount = 0;
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const res = await sendCommand(m.action, matchedFrom, "voice", { ...m, allowRepeat: i > 0 });
+    if (res === true) okCount++;
+    else if (res === false) break;
+  }
+  return okCount;
 }
 
 async function handleFinal(text, alts) {
@@ -1145,13 +1115,7 @@ async function handleFinal(text, alts) {
     await sendCommand(match.action, matchedFrom, "voice", match);
   } else if (matches.length > 1) {
     setState(`จับได้ ${matches.length} คำสั่ง: ${matches.map(m => m.label).join(" → ")} กำลังส่ง…`, "");
-    let okCount = 0;
-    for (let i = 0; i < matches.length; i++) {
-      const m = matches[i];
-      const res = await sendCommand(m.action, matchedFrom, "voice", { ...m, allowRepeat: i > 0 });
-      if (res === true) okCount++;
-      else if (res === false) break;
-    }
+    const okCount = await sendVoiceSequence(matches, matchedFrom);
     if (okCount === matches.length) {
       $("state").className = "ok";
       const okMsg = `ส่งสำเร็จ ${okCount} คำสั่ง: ${matches.map(m => m.label).join(" → ")}`;
@@ -1176,17 +1140,18 @@ $("lang").onchange = () => {
 };
 
 /* ---------- เริ่มต้น: ถ้าเคยล็อกอินแล้ว เข้าหน้าควบคุมเลย ---------- */
-(async function boot() {
-  if (!CONFIG.API_KEY || !CONFIG.DB_URL) { $("configErr").hidden = false; return; }
+async function boot() {
+  if (!config) { $("configErr").hidden = false; return; }
   if (!store.get("rt")) { showLogin(); return; }
   try {
     await refreshToken();
     showMain();
   } catch (e) {
-    if (e.fatal) { store.del("rt"); showLogin(); }
+    if (e.fatal) { signOut(); showLogin(); }
     else { showMain(); setState("เชื่อมต่อเครือข่ายไม่ได้ในขณะนี้ จะลองใหม่อัตโนมัติเมื่อส่งคำสั่ง", "bad"); }
   }
-})();
+}
+await boot();
 </script>
 </body>
 </html>

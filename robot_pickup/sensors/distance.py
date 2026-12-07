@@ -20,14 +20,14 @@ class DistanceProvider(Protocol):
         """Return the latest measurement without waiting for I/O."""
 
 
-class NoDistance:
+class NoDistance(DistanceProvider):
     def latest(self, now: float) -> None:
         return None
 
 
 class SimulatedDistance:
     def __init__(self, measure: Callable[[], float | None], interval_s: float = 0.1) -> None:
-        if not 0 < interval_s:
+        if not finite_number(interval_s) or interval_s <= 0:
             raise ValueError("simulation sample interval must be positive")
         self._measure = measure
         self._interval = interval_s
@@ -49,7 +49,7 @@ class DistanceSettings:
     http_url: str | None = None
 
     def __post_init__(self) -> None:
-        if not 0 < self.min_cm < self.max_cm or not 0 < self.max_age_s:
+        if not 0 < self.min_cm < self.max_cm or not finite_number(self.max_age_s) or self.max_age_s <= 0:
             raise ValueError("invalid distance or freshness limits")
         if type(self.median_window) is not int or self.median_window < 1:
             raise ValueError("median_window must be a positive integer")
@@ -66,27 +66,32 @@ class FilteredDistance:
 
     def latest(self, now: float) -> DistanceReading:
         sample = self._provider.latest(now)
+        reason = self._sample_problem(sample, now)
+        if reason:
+            self._window.clear()
+            return DistanceReading(sample, reason=reason)
+
+        limits = self._settings
+        while self._window and not is_fresh(self._window[0].measured_at, now, limits.max_age_s):
+            self._window.popleft()
+        if not self._window or sample.measured_at > self._window[-1].measured_at:
+            self._window.append(sample)
+        return DistanceReading(sample, median(item.cm for item in self._window), "")
+
+    def _sample_problem(self, sample: DistanceSample | None, now: float) -> str:
         limits = self._settings
         if sample is None:
-            reason = "no distance data"
-        elif not is_fresh(sample.measured_at, now, limits.max_age_s):
-            reason = "distance timestamp is stale or invalid"
-        elif self._last_sample is not None and sample != self._last_sample and sample.measured_at <= self._last_sample.measured_at:
-            reason = "distance samples are out of order"
-        else:
-            self._last_sample = sample
-            if not sample.valid:
-                reason = sample.reason or "invalid distance sample"
-            elif not finite_number(sample.cm) or not limits.min_cm <= sample.cm <= limits.max_cm:
-                reason = "distance is outside configured limits"
-            else:
-                while self._window and not is_fresh(self._window[0].measured_at, now, limits.max_age_s):
-                    self._window.popleft()
-                if not self._window or sample.measured_at > self._window[-1].measured_at:
-                    self._window.append(sample)
-                return DistanceReading(sample, median(item.cm for item in self._window), "")
-        self._window.clear()
-        return DistanceReading(sample, reason=reason)
+            return "no distance data"
+        if not is_fresh(sample.measured_at, now, limits.max_age_s):
+            return "distance timestamp is stale or invalid"
+        if self._last_sample is not None and sample != self._last_sample and sample.measured_at <= self._last_sample.measured_at:
+            return "distance samples are out of order"
+        self._last_sample = sample
+        if not sample.valid:
+            return sample.reason or "invalid distance sample"
+        if not finite_number(sample.cm) or not limits.min_cm <= sample.cm <= limits.max_cm:
+            return "distance is outside configured limits"
+        return ""
 
 
 def parse_distance(payload: dict[str, object], measured_at: float) -> DistanceSample:
@@ -121,7 +126,7 @@ class HTTPDistance:
 
     def __init__(self, url: str, timeout_s: float = 0.25, interval_s: float = 0.1) -> None:
         self._endpoint = _http_endpoint(url)
-        if not 0 < timeout_s or not 0 < interval_s:
+        if any(not finite_number(value) or value <= 0 for value in (timeout_s, interval_s)):
             raise ValueError("HTTP timeout and poll interval must be positive")
         self._timeout = timeout_s
         self._interval = interval_s

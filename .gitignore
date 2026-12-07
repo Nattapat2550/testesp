@@ -24,3 +24,4 @@ runs/
 Thumbs.db
 
 secrets.h
+/tests/firmware/node_modules/

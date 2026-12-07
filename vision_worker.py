@@ -26,7 +26,7 @@ TARGET_CLASSES = {"black-eraser", "wrapped eraser"}
 def load_firebase_config():
     names = ("FIREBASE_API_KEY", "FIREBASE_DB_URL", "FIREBASE_EMAIL", "FIREBASE_PASSWORD")
     values = [os.getenv(name, "") for name in names]
-    missing = [name for name, value in zip(names, values) if not value.strip()]
+    missing = [name for name, value in zip(names, values, strict=True) if not value.strip()]
     if missing:
         raise SystemExit("Set these Firebase environment variables: " + ", ".join(missing))
 

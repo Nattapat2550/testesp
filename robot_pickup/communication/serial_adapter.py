@@ -5,7 +5,7 @@ from typing import Protocol
 
 from robot_pickup.communication.commands import Ack, ActionDone, Event, GripFeedback, Transmission
 from robot_pickup.models import DistanceSample, finite_number
-from robot_pickup.sensors.distance import parse_distance
+from robot_pickup.sensors.distance import DistanceProvider, parse_distance
 
 
 class SerialPort(Protocol):
@@ -16,7 +16,7 @@ class SerialPort(Protocol):
     def close(self) -> None: ...
 
 
-class SerialArduino:
+class SerialArduino(DistanceProvider):
     MAX_LINE_BYTES = 1024
     MAX_TICK_BYTES = 4096
 
@@ -77,7 +77,7 @@ class SerialArduino:
                 continue
             try:
                 message = json.loads(line)
-            except (UnicodeError, ValueError):
+            except ValueError:
                 continue
             if isinstance(message, dict):
                 event = self._message(message, now)
@@ -95,21 +95,24 @@ class SerialArduino:
 
         age_ms = message.get("age_ms")
         if kind == "distance":
-            sample_id = message.get("sample_id")
-            if type(sample_id) is not int or sample_id < 0 or not finite_number(age_ms) or age_ms < 0:
-                self._distance = DistanceSample(None, now, False, "invalid serial distance timestamp")
-            elif sample_id == self._last_sample_id:
-                if message.get("valid") is not True or not finite_number(message.get("distance_cm")):
-                    self._distance = DistanceSample(None, now, False, "invalid repeated distance telemetry")
-            elif sample_id < self._last_sample_id:
-                self._distance = DistanceSample(None, now, False, "out-of-order serial distance timestamp")
-            else:
-                self._last_sample_id = sample_id
-                self._distance = parse_distance(message, now - age_ms / 1000)
+            self._update_distance(message, age_ms, now)
         elif kind == "grip" and type(sequence) is int and type(message.get("holding")) is bool:
             if finite_number(age_ms) and age_ms >= 0:
                 return GripFeedback(sequence, message["holding"], now - age_ms / 1000)
         return None
+
+    def _update_distance(self, message: dict[str, object], age_ms: object, now: float) -> None:
+        sample_id = message.get("sample_id")
+        if type(sample_id) is not int or sample_id < 0 or not finite_number(age_ms) or age_ms < 0:
+            self._distance = DistanceSample(None, now, False, "invalid serial distance timestamp")
+        elif sample_id == self._last_sample_id:
+            if message.get("valid") is not True or not finite_number(message.get("distance_cm")):
+                self._distance = DistanceSample(None, now, False, "invalid repeated distance telemetry")
+        elif sample_id < self._last_sample_id:
+            self._distance = DistanceSample(None, now, False, "out-of-order serial distance timestamp")
+        else:
+            self._last_sample_id = sample_id
+            self._distance = parse_distance(message, now - age_ms / 1000)
 
     def latest(self, now: float) -> DistanceSample | None:
         return self._distance

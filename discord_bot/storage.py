@@ -55,26 +55,25 @@ class AlertStorage:
             return {key: json.loads(value) for key, value in conn.execute("SELECT key, value FROM monitoring_metadata")}
 
     def save(self, states, alerts=(), metadata=None):
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            with conn:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.executemany("""
+                INSERT INTO alert_states (key, abnormal)
+                VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    abnormal = excluded.abnormal
+            """, [
+                (key, int(value))
+                for key, value in states.items()
+            ])
+            conn.executemany(
+                "INSERT INTO pending_notifications (message) VALUES (?)",
+                [(message,) for message in alerts]
+            )
+            if metadata:
                 conn.executemany("""
-                    INSERT INTO alert_states (key, abnormal)
-                    VALUES (?, ?)
-                    ON CONFLICT(key) DO UPDATE SET
-                        abnormal = excluded.abnormal
-                """, [
-                    (key, int(value))
-                    for key, value in states.items()
-                ])
-                conn.executemany(
-                    "INSERT INTO pending_notifications (message) VALUES (?)",
-                    [(message,) for message in alerts]
-                )
-                if metadata:
-                    conn.executemany("""
-                        INSERT INTO monitoring_metadata (key, value) VALUES (?, ?)
-                        ON CONFLICT(key) DO UPDATE SET value = excluded.value
-                    """, [(key, json.dumps(value, allow_nan=False)) for key, value in metadata.items()])
+                    INSERT INTO monitoring_metadata (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """, [(key, json.dumps(value, allow_nan=False)) for key, value in metadata.items()])
 
     def pending(self, limit):
         with closing(sqlite3.connect(self.db_path)) as conn:
@@ -84,6 +83,5 @@ class AlertStorage:
             """, (limit,)).fetchall()
 
     def acknowledge(self, through_id):
-        with closing(sqlite3.connect(self.db_path)) as conn:
-            with conn:
-                conn.execute("DELETE FROM pending_notifications WHERE id <= ?", (through_id,))
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("DELETE FROM pending_notifications WHERE id <= ?", (through_id,))

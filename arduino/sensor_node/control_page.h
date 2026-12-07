@@ -94,7 +94,8 @@ async function pollS(){
     $('b_ldr').style.width=(s.ldr.pct??0)+'%';
     $('s_a0').textContent='—';
     $('b_a0').style.width='0%';
-    $('s_d0').textContent=s.hw.d0==null?'—':(s.hw.d0?'HIGH':'LOW');
+    const digitalLevel=s.hw.d0?'HIGH':'LOW';
+    $('s_d0').textContent=s.hw.d0==null?'—':digitalLevel;
     const m=s.mpu;
     if(m.ok){
       $('s_tilt').textContent=f(m.pitch,1,'°')+' / '+f(m.roll,1,'°');
@@ -128,7 +129,11 @@ async function vSend(t){
 }
 function toggleMic(){
   if(!SR){alert('เบราว์เซอร์นี้ไม่รองรับ ให้พิมพ์หรือใช้ไมค์บนคีย์บอร์ดแทน');return;}
-  if(wantListen){wantListen=false;if(rec)rec.stop();return;}
+  if(wantListen){
+    wantListen=false;
+    if(rec){rec.stop();}
+    return;
+  }
   wantListen=true;
   $('mic').textContent='หยุดฟัง';
   startListen();

@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sqlite3
+from dataclasses import dataclass, field
 from contextlib import closing, contextmanager
 from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
@@ -181,6 +182,14 @@ class ActivityOutbox:
         return True
 
 
+@dataclass
+class PublicationState:
+    pending: list = field(default_factory=list)
+    reported_drops: int = 0
+    retry_at: float = 0.0
+    backoff: int = 1
+
+
 class ActivityPublisher:
     def __init__(self, writer, path: Path, *, buffer_limit=BUFFER_LIMIT):
         if buffer_limit <= 0:
@@ -230,55 +239,65 @@ class ActivityPublisher:
         return self._closing.is_set() and monotonic() >= self._shutdown_deadline
 
     def _publish_loop(self):
-        pending = []
-        reported_drops = 0
-        retry_at, backoff = 0.0, 1
+        state = PublicationState()
         initialized = False
         while True:
             try:
                 with closing(sqlite3.connect(self._path, timeout=1)) as connection:
                     outbox = ActivityOutbox(connection)
                     initialized = True
-                    while True:
-                        self._wake.clear()
-                        while len(pending) < BUFFER_LIMIT:
-                            try:
-                                pending.append(self._queue.get_nowait())
-                            except Empty:
-                                break
-                        if pending:
-                            rejected = outbox.stage(pending)
-                            pending.clear()
-                            if rejected:
-                                LOG.warning("Activity outbox full. Dropped %d newest events.", rejected)
-                        dropped = self._dropped
-                        if dropped != reported_drops:
-                            LOG.warning("Activity input buffer full. Dropped %d events.", dropped - reported_drops)
-                            reported_drops = dropped
-
-                        if self._shutdown_expired():
-                            return
-                        if monotonic() >= retry_at:
-                            try:
-                                if outbox.publish_next(self._writer):
-                                    backoff = 1
-                                    continue
-                            except PublicationError:
-                                LOG.warning("Activity publication delayed. Check Firebase access and stream identity. Staged events retained.")
-                                retry_at = monotonic() + backoff
-                                backoff = min(30, backoff * 2)
-                        if self._closing.is_set() and self._queue.empty():
-                            return
-                        self._wake.wait(max(0.05, min(1, retry_at - monotonic())))
+                    self._publish_from_outbox(outbox, state)
+                return
             except (OSError, sqlite3.Error):
                 if not initialized:
                     LOG.warning("Activity publishing disabled. Could not initialize the SQLite outbox. Check ACTIVITY_OUTBOX_PATH and write access.")
                     return
                 LOG.warning("Activity outbox unavailable. Check ACTIVITY_OUTBOX_PATH and write access.")
                 if self._closing.wait(2):
-                    if pending or not self._queue.empty():
+                    if state.pending or not self._queue.empty():
                         LOG.warning("Activity publisher stopped with unstaged events.")
                     return
+
+    def _stage_events(self, outbox, state):
+        while len(state.pending) < BUFFER_LIMIT:
+            try:
+                state.pending.append(self._queue.get_nowait())
+            except Empty:
+                break
+        if state.pending:
+            rejected = outbox.stage(state.pending)
+            state.pending.clear()
+            if rejected:
+                LOG.warning("Activity outbox full. Dropped %d newest events.", rejected)
+        dropped = self._dropped
+        if dropped != state.reported_drops:
+            LOG.warning("Activity input buffer full. Dropped %d events.", dropped - state.reported_drops)
+            state.reported_drops = dropped
+
+    def _publish_next(self, outbox, state):
+        if monotonic() < state.retry_at:
+            return False
+        try:
+            if outbox.publish_next(self._writer):
+                state.backoff = 1
+                return True
+        except PublicationError:
+            LOG.warning("Activity publication delayed. Check Firebase access and stream identity. Staged events retained.")
+            state.retry_at = monotonic() + state.backoff
+            state.backoff = min(30, state.backoff * 2)
+        return False
+
+    def _publish_from_outbox(self, outbox, state):
+        while True:
+            self._wake.clear()
+            self._stage_events(outbox, state)
+            if self._shutdown_expired():
+                return
+            if self._publish_next(outbox, state):
+                continue
+            if self._closing.is_set() and self._queue.empty():
+                return
+            self._wake.wait(max(0.05, min(1, state.retry_at - monotonic())))
 
 
 @contextmanager

@@ -45,7 +45,7 @@ def number_in(value, minimum, maximum):
 def valid_frame_key(key, captured):
     if not isinstance(key, str) or len(key) > 128:
         return False
-    parts = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?):([1-9][0-9]*):([A-Za-z0-9+/= \t\r\n]{1,24})", key)
+    parts = re.fullmatch(r"(\d+(?:\.\d+)?):([1-9]\d*):([A-Za-z0-9+/= \t\r\n]{1,24})", key, flags=re.ASCII)
     if parts is None:
         return False
     timestamp, length, suffix = parts.groups()
@@ -70,24 +70,46 @@ def vision_snapshot(value, now, timeout):
         return None, "Invalid detection label or confidence"
     if value["found"]:
         frame.update(label=label, confidence=confidence)
+    reason = vision_geometry_error(value)
+    return (None, reason) if reason else (frame, "")
+
+
+def vision_geometry_error(value):
     for name, limits in {"cx": (-1, 1), "cy": (-1, 1), "area": (0, 1)}.items():
         if name in value and not number_in(value[name], *limits):
-            return None, "Invalid detection geometry"
+            return "Invalid detection geometry"
     if "bbox" in value:
         box = value["bbox"]
         if (not isinstance(box, list) or len(box) != 4 or any(type(point) is not int for point in box)
                 or box[0] > box[2] or box[1] > box[3]):
-            return None, "Invalid detection box"
+            return "Invalid detection box"
     for name, minimum in (("img_w", 1), ("img_h", 1), ("infer_ms", 0)):
         if name in value and (type(value[name]) is not int or value[name] < minimum):
-            return None, "Invalid image dimensions or inference time"
-    return frame, ""
+            return "Invalid image dimensions or inference time"
+    return ""
 
 
 def vision_status(frame, now):
     age = max(0, now - frame["captured"])
     detection = f"{escape_markdown(frame['label'])} ({frame['confidence']:.0%})" if frame["found"] else "No object detected"
     return f"{detection} · frame {age:.0f}s old"
+
+
+def capture_keys(frame, previous):
+    if previous is None:
+        return []
+    keys = previous.get("capture_keys", [previous["key"]]) if frame["captured"] == previous["captured"] else []
+    replay = frame["key"] in keys and frame["key"] != previous["key"]
+    older = (frame["captured"], frame["finished"]) < (previous["captured"], previous["finished"])
+    if replay or older or (len(keys) >= VISION_KEYS_PER_CAPTURE and frame["key"] not in keys):
+        return None
+    return keys
+
+
+def vision_transition(frame):
+    if frame["found"]:
+        return f"🎯 Object detected in camera frame · {escape_markdown(frame['label'])} ({frame['confidence']:.0%})"
+    return "Object no longer detected in camera frame"
 
 
 async def poll_vision(firebase, metadata, settings, now):
@@ -107,16 +129,10 @@ async def poll_vision(firebase, metadata, settings, now):
         return changes, alerts, f"Unavailable · {reason}"
 
     previous = metadata.get("vision_frame")
-    keys = []
-    if previous is not None:
-        same_capture = frame["captured"] == previous["captured"]
-        if same_capture:
-            keys = previous.get("capture_keys", [previous["key"]])
-        replay = frame["key"] in keys and frame["key"] != previous["key"]
-        older = (frame["captured"], frame["finished"]) < (previous["captured"], previous["finished"])
-        if replay or older or (len(keys) >= VISION_KEYS_PER_CAPTURE and frame["key"] not in keys):
-            status = "Unavailable · Waiting for a current frame" if old_unavailable else vision_status(previous, now())
-            return changes, alerts, status
+    keys = capture_keys(frame, previous)
+    if keys is None:
+        status = "Unavailable · Waiting for a current frame" if old_unavailable else vision_status(previous, now())
+        return changes, alerts, status
 
     changes["vision_unavailable"] = False
     if old_unavailable is True:
@@ -127,10 +143,7 @@ async def poll_vision(firebase, metadata, settings, now):
     frame["capture_keys"] = [*keys, frame["key"]]
     changes["vision_frame"] = frame
     if previous is not None and frame["found"] != previous["found"]:
-        if frame["found"]:
-            alerts.append(f"🎯 Object detected in camera frame · {escape_markdown(frame['label'])} ({frame['confidence']:.0%})")
-        else:
-            alerts.append("Object no longer detected in camera frame")
+        alerts.append(vision_transition(frame))
     return changes, alerts, vision_status(frame, now())
 
 
@@ -153,16 +166,20 @@ def valid_activity(event):
             or event.get("event_id") != activity_key(event["stream_seq"])
             or not positive_sequence(event.get("ts"))):
         return False
+    return valid_activity_state(event) and valid_activity_details(event)
+
+
+def valid_activity_state(event):
     kind, state, mode, result = (event.get(name) for name in ("activity", "state", "mode", "result"))
     if not isinstance(kind, str) or not isinstance(mode, str) or mode not in MODE_PREFIX:
         return False
     if kind == "attempt_completed":
         return ((result in ("verified", "unverified") and state == "COMPLETE") or
-                (result == "failed" and state == "RECOVER")) and valid_activity_details(event)
+                (result == "failed" and state == "RECOVER"))
     if kind == "target_lost":
-        return state in ("ALIGN", "APPROACH") and result is None and valid_activity_details(event)
+        return state in ("ALIGN", "APPROACH") and result is None
     return (kind in ACTIVITY_STATES and state == ACTIVITY_STATES[kind]
-            and result == OUTCOMES.get(kind) and valid_activity_details(event))
+            and result == OUTCOMES.get(kind))
 
 
 def valid_activity_details(event):
@@ -190,7 +207,7 @@ def event_page(payload):
         raise ValueError("Invalid activity page")
     items = []
     for key, value in payload.items():
-        if not isinstance(key, str) or not re.fullmatch(r"e[0-9]{19}", key):
+        if not isinstance(key, str) or not re.fullmatch(r"e\d{19}", key, flags=re.ASCII):
             raise ValueError("Invalid activity event key")
         sequence = int(key[1:])
         if not positive_sequence(sequence):
@@ -207,6 +224,39 @@ def activity_problem(metadata, reason, summary=None):
     return {"activity_problem": reason}, alerts, status
 
 
+def missing_activity_stream(metadata, cursor):
+    if cursor is not None and cursor["stream_id"] is not None:
+        return activity_problem(metadata, "Previously observed activity stream is missing")
+    changes = {"activity_problem": None}
+    if cursor is None:
+        changes["activity_cursor"] = {"stream_id": None, "stream_seq": 0}
+    return changes, [], "Waiting for first event"
+
+
+def activity_status(latest, age, timeout, metadata):
+    latest_mode = metadata.get("activity_attempts", {}).get(latest["attempt_id"], {}).get("mode")
+    if age < 0:
+        status = "Latest event has a future timestamp"
+    elif latest_mode not in (None, latest["mode"]):
+        status = "Latest event changed the execution mode of an existing attempt"
+    else:
+        freshness = "Last report stale" if age > timeout else "Last reported"
+        status = f"{freshness} {age:.0f}s ago · {activity_message(latest)}"
+    return status
+
+
+def start_activity_cursor(metadata, latest, age, status):
+    if age < 0:
+        return activity_problem(metadata, status)
+    return {
+        "activity_problem": None,
+        "activity_cursor": {"stream_id": latest["stream_id"], "stream_seq": latest["stream_seq"]},
+        "activity_attempts": {
+            latest["attempt_id"]: {"sequence": latest["sequence"], "mode": latest["mode"]},
+        },
+    }, [], status
+
+
 async def poll_activity(firebase, metadata, settings, now):
     changes, alerts = {"activity_problem": None}, []
     cursor = metadata.get("activity_cursor")
@@ -216,11 +266,7 @@ async def poll_activity(firebase, metadata, settings, now):
         return activity_problem(metadata, "Firebase read failed")
 
     if latest is None:
-        if cursor is not None and cursor["stream_id"] is not None:
-            return activity_problem(metadata, "Previously observed activity stream is missing")
-        if cursor is None:
-            changes["activity_cursor"] = {"stream_id": None, "stream_seq": 0}
-        return changes, alerts, "Waiting for first event"
+        return missing_activity_stream(metadata, cursor)
     if not valid_activity(latest):
         return activity_problem(metadata, "Latest event is malformed")
 
@@ -228,22 +274,9 @@ async def poll_activity(firebase, metadata, settings, now):
     stream = latest["stream_id"]
     observed_at = now()
     age = observed_at - latest["ts"]
-    latest_mode = metadata.get("activity_attempts", {}).get(latest["attempt_id"], {}).get("mode")
-    if age < 0:
-        status = "Latest event has a future timestamp"
-    elif latest_mode not in (None, latest["mode"]):
-        status = "Latest event changed the execution mode of an existing attempt"
-    else:
-        freshness = "Last report stale" if age > settings.activity_timeout else "Last reported"
-        status = f"{freshness} {age:.0f}s ago · {activity_message(latest)}"
+    status = activity_status(latest, age, settings.activity_timeout, metadata)
     if cursor is None:
-        if age < 0:
-            return activity_problem(metadata, status)
-        changes["activity_cursor"] = {"stream_id": stream, "stream_seq": head}
-        changes["activity_attempts"] = {
-            latest["attempt_id"]: {"sequence": latest["sequence"], "mode": latest["mode"]},
-        }
-        return changes, alerts, status
+        return start_activity_cursor(metadata, latest, age, status)
     after = cursor["stream_seq"]
     if cursor["stream_id"] not in (None, stream) or head < after:
         return activity_problem(metadata, "Activity stream identity or sequence changed unexpectedly")
@@ -262,6 +295,12 @@ async def poll_activity(firebase, metadata, settings, now):
     except ValueError:
         return activity_problem(metadata, "Event history contains invalid keys or exceeds the page size", status)
 
+    return process_activity_page(page, latest, after, observed_at, status, metadata, settings)
+
+
+def process_activity_page(page, latest, after, observed_at, status, metadata, settings):
+    changes, alerts = {"activity_problem": None}, []
+    head, stream = latest["stream_seq"], latest["stream_id"]
     entries = [(seq, event) for seq, event in page if after < seq <= head]
     if not entries:
         return activity_problem(metadata, "Expected event history is missing", status)
@@ -275,42 +314,49 @@ async def poll_activity(firebase, metadata, settings, now):
             changes.update(problem)
             alerts.extend(warnings)
             break
-        if sequence != after + 1:
-            issues = True
+        issues |= sequence != after + 1
         after = sequence
         if not valid:
             issues = True
             continue
-        attempt, ordinal = event["attempt_id"], event["sequence"]
-        mode = event["mode"]
-        previous = attempts.pop(attempt, {"sequence": 0})
-        if previous.get("mode") not in (None, mode):
-            issues = True
-            attempts[attempt] = previous
-            if sequence == head:
-                status = "Latest event changed the execution mode of an existing attempt"
-            continue
-        if ordinal <= previous["sequence"]:
-            attempts[attempt] = previous
-            continue
-        consecutive = ordinal == previous["sequence"] + 1
-        if not consecutive:
-            issues = True
-        kind = event["activity"]
-        eligible = mode == "hardware" or settings.activity_include_simulated
-        redundant = (kind == "attempt_completed" and consecutive
-                     and previous.get("notified_outcome") == event["result"])
-        if eligible and not redundant:
-            alerts.append(activity_message(event, details=True))
-        attempts[attempt] = {"sequence": ordinal, "mode": mode,
-                             "notified_outcome": OUTCOMES.get(kind) if eligible else None}
+        issue, mode_changed, alert = record_activity_attempt(attempts, event, settings)
+        issues |= issue
+        if mode_changed and sequence == head:
+            status = "Latest event changed the execution mode of an existing attempt"
+        if alert:
+            alerts.append(alert)
     if issues:
         alerts.insert(0, "⚠️ Activity history incomplete. Some events were missing, expired, or malformed.")
         changes["activity_history_incomplete"] = True
     changes["activity_cursor"] = {"stream_id": stream, "stream_seq": after}
     changes["activity_attempts"] = dict(list(attempts.items())[-128:])
+    return changes, alerts, page_status(status, after, head, issues or metadata.get("activity_history_incomplete"))
+
+
+def page_status(status, after, head, history_incomplete):
     if after < head:
         status += f" · {head - after} awaiting processing"
-    if issues or metadata.get("activity_history_incomplete"):
+    if history_incomplete:
         status += " · Earlier history incomplete"
-    return changes, alerts, status
+    return status
+
+
+def record_activity_attempt(attempts, event, settings):
+    attempt, ordinal = event["attempt_id"], event["sequence"]
+    mode, kind = event["mode"], event["activity"]
+    previous = attempts.pop(attempt, {"sequence": 0})
+    if previous.get("mode") not in (None, mode):
+        attempts[attempt] = previous
+        return True, True, None
+    if ordinal <= previous["sequence"]:
+        attempts[attempt] = previous
+        return False, False, None
+
+    consecutive = ordinal == previous["sequence"] + 1
+    eligible = mode == "hardware" or settings.activity_include_simulated
+    redundant = (kind == "attempt_completed" and consecutive
+                 and previous.get("notified_outcome") == event["result"])
+    alert = activity_message(event, details=True) if eligible and not redundant else None
+    attempts[attempt] = {"sequence": ordinal, "mode": mode,
+                         "notified_outcome": OUTCOMES.get(kind) if eligible else None}
+    return not consecutive, False, alert

@@ -88,7 +88,7 @@ class ControllerActivityTests(unittest.TestCase):
         for holding, expected in ((None, "unverified"), (False, "failed")):
             with self.subTest(expected=expected):
                 events = []
-                rig = Rig(MockArduino(on_action=lambda _: holding), activity=ActivityRecorder(events.append, "dry_run"))
+                rig = Rig(MockArduino(on_action=lambda _, holding=holding: holding), activity=ActivityRecorder(events.append, "dry_run"))
                 rig.controller.activate(rig.now)
                 rig.reach(State.APPROACH)
                 for _ in range(160):
@@ -332,9 +332,9 @@ class ActivityStartupAndCleanupTests(unittest.TestCase):
         with (patch.dict(os.environ, ACTIVITY_ENV, clear=True),
               patch("robot_pickup.activity.configured_publisher", return_value=publisher),
               self.assertLogs("robot_pickup.activity", "WARNING") as logs):
-            with self.assertRaisesRegex(ValueError, "original controller error"):
-                with activity_recorder("simulation"):
-                    raise ValueError("original controller error")
+            recorder = activity_recorder("simulation")
+            with self.assertRaisesRegex(ValueError, "original controller error"), recorder:
+                raise ValueError("original controller error")
         publisher.close.assert_called_once()
         self.assertIn("shutdown failed (RuntimeError)", logs.output[0])
         self.assertNotIn("fake private shutdown context", logs.output[0])

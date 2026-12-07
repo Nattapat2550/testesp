@@ -147,6 +147,44 @@ class AlertDelivery:
         self.health.delivery = "Ready"
 
 
+def check_gateway(gateway, timeout, check):
+    stale = is_stale(gateway, timeout)
+    check("gateway_stale", stale, "🔴 Gateway status is stale or unavailable", "✅ Gateway updates resumed")
+    if not stale:
+        estop = gateway.get("estop")
+        obstacle = gateway.get("obstacle")
+        missing_flags = [name for name, value in (("estop", estop), ("obstacle", obstacle)) if not isinstance(value, bool)]
+        check(
+            "gateway_flags_invalid", bool(missing_flags),
+            "⚠️ Gateway safety flags missing or invalid: " + ", ".join(missing_flags),
+            "✅ Gateway safety flags available again",
+        )
+        if isinstance(estop, bool):
+            check("estop", estop, "🚨 Emergency stop active", "✅ Emergency stop reported cleared")
+        if isinstance(obstacle, bool):
+            check("obstacle", obstacle, "⚠️ Obstacle detected", "✅ Obstacle flag cleared")
+
+
+def check_telemetry(telemetry, previous, settings, grace_deadline, check):
+    check(
+        "telemetry_invalid", telemetry is not None and not isinstance(telemetry, dict),
+        "⚠️ Sensor telemetry has an invalid format", "✅ Sensor telemetry format restored",
+    )
+    nodes = sensor_nodes(telemetry)
+    known_nodes = {key.removeprefix("node:") for key in previous if key.startswith("node:")}
+    known_nodes.update(nodes)
+    if monotonic() >= grace_deadline:
+        known_nodes.update(settings.expected_nodes)
+
+    now = time.time()
+    for node_id in sorted(known_nodes):
+        label = node_id.replace("`", "′")
+        check(
+            f"node:{node_id}", is_stale(nodes.get(node_id), settings.sensor_timeout, now),
+            f"⚠️ Sensor `{label}` data is stale or missing", f"✅ Sensor `{label}` updates resumed",
+        )
+
+
 async def poll_robot(bot, previous, settings, grace_deadline):
     alerts = []
     current = previous.copy()
@@ -165,44 +203,14 @@ async def poll_robot(bot, previous, settings, grace_deadline):
     except FirebaseError:
         failed_paths.append("/status/gateway")
     else:
-        stale = is_stale(gateway, settings.gateway_timeout)
-        check("gateway_stale", stale, "🔴 Gateway status is stale or unavailable", "✅ Gateway updates resumed")
-        if not stale:
-            estop = gateway.get("estop")
-            obstacle = gateway.get("obstacle")
-            missing_flags = [name for name, value in (("estop", estop), ("obstacle", obstacle)) if not isinstance(value, bool)]
-            check(
-                "gateway_flags_invalid", bool(missing_flags),
-                "⚠️ Gateway safety flags missing or invalid: " + ", ".join(missing_flags),
-                "✅ Gateway safety flags available again",
-            )
-            if isinstance(estop, bool):
-                check("estop", estop, "🚨 Emergency stop active", "✅ Emergency stop reported cleared")
-            if isinstance(obstacle, bool):
-                check("obstacle", obstacle, "⚠️ Obstacle detected", "✅ Obstacle flag cleared")
+        check_gateway(gateway, settings.gateway_timeout, check)
 
     try:
         telemetry = await bot.firebase.get("/telemetry/latest")
     except FirebaseError:
         failed_paths.append("/telemetry/latest")
     else:
-        check(
-            "telemetry_invalid", telemetry is not None and not isinstance(telemetry, dict),
-            "⚠️ Sensor telemetry has an invalid format", "✅ Sensor telemetry format restored",
-        )
-        nodes = sensor_nodes(telemetry)
-        known_nodes = {key.removeprefix("node:") for key in previous if key.startswith("node:")}
-        known_nodes.update(nodes)
-        if monotonic() >= grace_deadline:
-            known_nodes.update(settings.expected_nodes)
-
-        now = time.time()
-        for node_id in sorted(known_nodes):
-            label = node_id.replace("`", "′")
-            check(
-                f"node:{node_id}", is_stale(nodes.get(node_id), settings.sensor_timeout, now),
-                f"⚠️ Sensor `{label}` data is stale or missing", f"✅ Sensor `{label}` updates resumed",
-            )
+        check_telemetry(telemetry, previous, settings, grace_deadline, check)
 
     check(
         "firebase", bool(failed_paths),
@@ -218,6 +226,68 @@ async def poll_optional(check, feature, firebase, metadata, settings, health):
         if getattr(health, feature) != OPTIONAL_CHECK_FAILED:
             logger.warning("%s monitoring check failed (%s)", feature, type(error).__name__)
         return {}, [], OPTIONAL_CHECK_FAILED
+
+
+async def load_optional_metadata(storage, optional, metadata, health):
+    if metadata is not None or not optional:
+        return metadata
+    try:
+        return await asyncio.to_thread(storage.load_metadata)
+    except ValueError:
+        if any(getattr(health, feature) != OPTIONAL_METADATA_INVALID for feature, _ in optional):
+            logger.warning("Optional monitoring metadata is invalid. Existing cursors and frame state retained.")
+        for feature, _ in optional:
+            setattr(health, feature, OPTIONAL_METADATA_INVALID)
+        return None
+
+
+async def collect_observation(bot, previous, settings, grace_deadline, optional, metadata, health):
+    enabled = optional if metadata is not None else []
+    checks = [poll_robot(bot, previous, settings, grace_deadline)]
+    checks.extend(poll_optional(check, feature, bot.firebase, metadata, settings, health)
+                  for feature, check in enabled)
+    base, *extra = await asyncio.gather(*checks)
+    return base, dict(zip((feature for feature, _ in enabled), extra, strict=True))
+
+
+async def save_observation(storage, previous, metadata, observation):
+    (current, alerts, _), extra = observation
+    updated = (metadata or {}).copy()
+    messages = list(alerts)
+    for changes, notifications, _ in extra.values():
+        updated.update(changes)
+        messages.extend(notifications)
+    if updated != (metadata or {}):
+        await asyncio.to_thread(storage.save, current, messages, updated)
+    elif current != previous or messages:
+        await asyncio.to_thread(storage.save, current, messages)
+    return current, updated
+
+
+async def open_monitor_storage(storage, previous):
+    if storage is None:
+        storage = await asyncio.to_thread(AlertStorage)
+    if previous is None:
+        previous = await asyncio.to_thread(storage.load)
+        logger.info("Robot monitoring started with %d saved alert states", len(previous))
+    return storage, previous
+
+
+def update_monitor_health(health, observation):
+    (_, _, failed_paths), extra = observation
+    for feature, (_, _, status) in extra.items():
+        setattr(health, feature, status)
+    health.polling = "Firebase read failed: " + ", ".join(failed_paths) if failed_paths else "Running"
+
+
+def report_storage_error(health, error, next_log):
+    health.polling = "SQLite unavailable. Retrying alert storage."
+    if monotonic() < next_log:
+        return next_log
+    safe_error = RuntimeError(getattr(error, "sqlite_errorname", type(error).__name__))
+    logger.exception("SQLite alert storage unavailable. Will retry.",
+                     exc_info=(RuntimeError, safe_error, error.__traceback__))
+    return monotonic() + LOG_REPEAT_INTERVAL
 
 
 async def monitor_robot(bot, channel_id, settings=None, health=None, storage=None):
@@ -238,53 +308,24 @@ async def monitor_robot(bot, channel_id, settings=None, health=None, storage=Non
 
     while not bot.is_closed():
         try:
-            if storage is None:
-                storage = await asyncio.to_thread(AlertStorage)
-            if previous is None:
-                previous = await asyncio.to_thread(storage.load)
-                logger.info("Robot monitoring started with %d saved alert states", len(previous))
+            storage, previous = await open_monitor_storage(storage, previous)
             if observation is None:
-                if optional and metadata is None:
-                    try:
-                        metadata = await asyncio.to_thread(storage.load_metadata)
-                    except ValueError:
-                        if any(getattr(health, feature) != OPTIONAL_METADATA_INVALID for feature, _ in optional):
-                            logger.warning("Optional monitoring metadata is invalid. Existing cursors and frame state retained.")
-                        for feature, _ in optional:
-                            setattr(health, feature, OPTIONAL_METADATA_INVALID)
-                checks = [poll_robot(bot, previous, settings, grace_deadline)]
-                enabled_checks = optional if metadata is not None else []
-                checks.extend(poll_optional(check, feature, bot.firebase, metadata, settings, health)
-                              for feature, check in enabled_checks)
-                base, *extra = await asyncio.gather(*checks)
-                observation = base, dict(zip((feature for feature, _ in enabled_checks), extra))
+                metadata = await load_optional_metadata(storage, optional, metadata, health)
+                observation = await collect_observation(bot, previous, settings, grace_deadline, optional, metadata, health)
 
-            (current, alerts, failed_paths), extra = observation
-            updated = (metadata or {}).copy()
-            messages = list(alerts)
-            for changes, notifications, _ in extra.values():
-                updated.update(changes)
-                messages.extend(notifications)
-            if updated != (metadata or {}):
-                await asyncio.to_thread(storage.save, current, messages, updated)
-            elif current != previous or messages:
-                await asyncio.to_thread(storage.save, current, messages)
+            current, updated = await save_observation(storage, previous, metadata, observation)
             previous = current
             if metadata is not None:
                 metadata = updated
+            completed = observation
             observation = None
-            for feature, (_, _, status) in extra.items():
-                setattr(health, feature, status)
-            health.polling = "Firebase read failed: " + ", ".join(failed_paths) if failed_paths else "Running"
+            update_monitor_health(health, completed)
             await delivery.flush(storage)
 
             if next_storage_log:
                 logger.info("SQLite alert storage recovered")
                 next_storage_log = 0
         except sqlite3.Error as error:
-            health.polling = "SQLite unavailable. Retrying alert storage."
-            if monotonic() >= next_storage_log:
-                logger.error("SQLite alert storage unavailable (%s). Will retry.", getattr(error, "sqlite_errorname", type(error).__name__))
-                next_storage_log = monotonic() + LOG_REPEAT_INTERVAL
+            next_storage_log = report_storage_error(health, error, next_storage_log)
 
         await asyncio.sleep(POLL_INTERVAL)

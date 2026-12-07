@@ -38,7 +38,7 @@ static void sendTask(void*) {
 
 static void begin() {
   boot = bootId();
-  Serial.printf("Robot STA MAC: %s; channel: %d\n", WiFi.macAddress().c_str(), WiFi.channel());
+  Serial.printf("Robot STA MAC: %s; channel: %d\n", WiFi.macAddress().c_str(), static_cast<int>(WiFi.channel()));
   incomingEnv = xQueueCreate(1, sizeof(Packet));
   incomingCommands = xQueueCreate(6, sizeof(Packet));
   outgoingTelemetry = xQueueCreate(1, sizeof(Packet));

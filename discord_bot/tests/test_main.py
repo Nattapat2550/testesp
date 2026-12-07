@@ -5,7 +5,7 @@ import unittest
 from contextlib import chdir
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
@@ -144,7 +144,7 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         firebase = FirebaseSettings("test-key", "https://database.invalid", "robot@example.invalid", "test-password")
         self.bot = RobotBot(BotSettings("test-token", 123, firebase, MonitoringSettings(gateway_timeout=12, sensor_timeout=25)))
-        self.bot.firebase = SimpleNamespace(get=AsyncMock(), start=AsyncMock(), close=AsyncMock())
+        self.bot.firebase = SimpleNamespace(get=AsyncMock(), start=Mock(), close=AsyncMock())
         self.interaction = SimpleNamespace(
             response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()),
         )

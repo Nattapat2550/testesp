@@ -817,6 +817,7 @@ bool firebaseHttpRequest(const String& url, const char* method,
   HTTPClient http;
   http.setConnectTimeout(FIREBASE_HTTP_TIMEOUT_MS);
   http.setTimeout(FIREBASE_HTTP_TIMEOUT_MS);
+  http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
 
   if (!http.begin(client, url)) {
     statusCode = -1;
@@ -863,7 +864,7 @@ bool firebaseSignIn() {
     return false;
   }
   if (code != 200) {
-    Serial.printf("[Firebase] Sign-in HTTP %d: %s\n", code, response.c_str());
+    Serial.printf("[Firebase] Sign-in HTTP %d\n", code);
     return false;
   }
 
@@ -898,7 +899,7 @@ bool firebaseRefreshAuth() {
     return false;
   }
   if (code != 200) {
-    Serial.printf("[Firebase] Refresh HTTP %d: %s\n", code, response.c_str());
+    Serial.printf("[Firebase] Refresh HTTP %d\n", code);
     firebaseReady = false;
     return firebaseSignIn();
   }
@@ -1363,7 +1364,11 @@ async function vSend(t){
 }
 function toggleMic(){
   if(!SR){alert('เบราว์เซอร์นี้ไม่รองรับ ให้พิมพ์หรือใช้ไมค์บนคีย์บอร์ดแทน');return;}
-  if(wantListen){wantListen=false;if(rec)rec.stop();return;}
+  if(wantListen){
+    wantListen=false;
+    if(rec){rec.stop();}
+    return;
+  }
   wantListen=true;
   $('mic').textContent='หยุดฟัง';
   startListen();

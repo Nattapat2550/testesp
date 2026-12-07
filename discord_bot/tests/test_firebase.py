@@ -26,11 +26,15 @@ async def reply(status, body=None):
     yield Response(status, body)
 
 
-def sign_in(token="test-id"):
+SIGN_IN_RESPONSE_ID = "test-id"
+REFRESH_RESPONSE_ID = "test-new-id"
+
+
+def sign_in(token=SIGN_IN_RESPONSE_ID):
     return reply(200, {"idToken": token, "refreshToken": "test-refresh", "expiresIn": "3600"})
 
 
-def refresh(token="test-new-id"):
+def refresh(token=REFRESH_RESPONSE_ID):
     return reply(200, {"id_token": token, "refresh_token": "test-new-refresh", "expires_in": "3600"})
 
 

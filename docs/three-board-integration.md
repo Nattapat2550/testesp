@@ -88,9 +88,12 @@ All three sketches compiled and linked against Arduino-ESP32 3.3.12. The existin
 - `tests/firmware/` contains `test_three_board.cpp`, `test_source_contract.py` and `test_consumers.js`.
 - `docs/three-board-integration.md` is this guide.
 
+The browser test uses Node.js and an installed Chrome. Set `BROWSER_CHANNEL=msedge` to use Microsoft Edge.
+
 ```sh
 g++ -std=c++11 -Wall -Wextra -Werror -Iarduino/libraries/TestEspProtocol/src tests/firmware/test_three_board.cpp -o /tmp/test-three-board
 /tmp/test-three-board
 python tests/firmware/test_source_contract.py
+npm ci --prefix tests/firmware
 node tests/firmware/test_consumers.js
 ```

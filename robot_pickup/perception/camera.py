@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import cv2
 
-from robot_pickup.models import Scene
+from robot_pickup.models import Scene, finite_number
 from robot_pickup.perception.detector import Frame
 from robot_pickup.perception.tracking import VisionPipeline
 
@@ -21,7 +21,7 @@ class CameraSettings:
     def __post_init__(self) -> None:
         if any(type(value) is not int or value <= 0 for value in (self.open_timeout_ms, self.read_timeout_ms)):
             raise ValueError("camera I/O timeouts must be positive integers in milliseconds")
-        if not 0 < self.startup_timeout_s:
+        if not finite_number(self.startup_timeout_s) or self.startup_timeout_s <= 0:
             raise ValueError("camera startup timeout must be positive")
 
 
@@ -89,22 +89,26 @@ class CameraVision:
             if not capture.isOpened():
                 self.error = "could not open the camera or video source"
                 return
-            fps = capture.get(cv2.CAP_PROP_FPS)
-            playback_interval = 0.0 if self._source.is_live else 1 / (fps if isfinite(fps) and fps > 0 else 30)
-            while not self._stop.is_set():
-                started_at = monotonic()
-                ok, frame = capture.read()
-                if not ok or frame is None:
-                    if self._source.is_live or self.latest is None:
-                        self.error = "camera stopped delivering frames"
-                    return
-                scene = self._pipeline.process(frame, monotonic())
-                self.latest = VisionSnapshot(frame, scene)
-                if playback_interval:
-                    self._stop.wait(max(0, started_at + playback_interval - monotonic()))
+            self._read_frames(capture)
         except Exception as exc:
             self.error = f"camera or detector failed ({type(exc).__name__})"
         finally:
             if capture is not None:
                 capture.release()
             self.finished.set()
+
+    def _read_frames(self, capture: cv2.VideoCapture) -> None:
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        recorded_fps = fps if isfinite(fps) and fps > 0 else 30
+        playback_interval = 0.0 if self._source.is_live else 1 / recorded_fps
+        while not self._stop.is_set():
+            started_at = monotonic()
+            ok, frame = capture.read()
+            if not ok or frame is None:
+                if self._source.is_live or self.latest is None:
+                    self.error = "camera stopped delivering frames"
+                return
+            scene = self._pipeline.process(frame, monotonic())
+            self.latest = VisionSnapshot(frame, scene)
+            if playback_interval:
+                self._stop.wait(max(0, started_at + playback_interval - monotonic()))
