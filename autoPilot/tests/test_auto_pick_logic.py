@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class AutoPickLogicTest(unittest.TestCase):
@@ -18,7 +18,7 @@ class AutoPickLogicTest(unittest.TestCase):
             subprocess.run(
                 [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
                  "-I", str(ROOT / "main_wheel_servo_sensor_firebase"),
-                 str(ROOT / "tests" / "test_auto_pick_logic.cpp"), "-o", str(exe)],
+                 str(ROOT / "autoPilot" / "tests" / "test_auto_pick_logic.cpp"), "-o", str(exe)],
                 check=True,
             )
             result = subprocess.run([str(exe)], capture_output=True, text=True)

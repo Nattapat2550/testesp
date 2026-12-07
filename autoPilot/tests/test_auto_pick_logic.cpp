@@ -1,5 +1,5 @@
 // Host test for main_wheel_servo_sensor_firebase/auto_pick_logic.h
-// Build: g++ -std=c++17 -I main_wheel_servo_sensor_firebase tests/test_auto_pick_logic.cpp
+// Build: g++ -std=c++17 -I main_wheel_servo_sensor_firebase autoPilot/tests/test_auto_pick_logic.cpp
 #include <cstdio>
 #include <cstring>
 
@@ -52,13 +52,44 @@ int main() {
     CHECK(std::strcmp(d.reason, "in_range") == 0);
   }
 
-  {  // ultrasonic says close even though the image says far -> grab
+  {  // target nearly in range and the ultrasonic confirms -> grab
     Memory m;
-    Decision d = decide(seen(0.0f, -0.5f, 6.0f), m, t);
+    Decision d = decide(seen(0.0f, t.aimCy - 0.15f, 6.0f), m, t);
     CHECK(d.action == Action::Grab);
-    // but a bad (zero) reading must not trigger a grab
+    CHECK(std::strcmp(d.reason, "in_range_ultrasonic") == 0);
+    // a bad (zero) reading must not trigger anything
     d = decide(seen(0.0f, -0.5f, 0.0f), m, t);
     CHECK(d.move == Move::Forward);
+  }
+
+  {  // something close ahead while the eraser is still far in the image -> obstacle
+    Memory m;
+    Decision d = decide(seen(0.0f, -0.5f, 15.0f), m, t);
+    CHECK(d.action == Action::Blocked);
+    d = decide(seen(0.0f, -0.5f, 6.0f), m, t);   // even inside grab distance
+    CHECK(d.action == Action::Blocked);
+    // nothing close -> keep approaching
+    d = decide(seen(0.0f, -0.5f, 80.0f), m, t);
+    CHECK(d.move == Move::Forward);
+    // the close thing is probably the eraser itself -> keep approaching
+    d = decide(seen(0.0f, t.aimCy - 0.15f, 15.0f), m, t);
+    CHECK(d.move == Move::Forward);
+  }
+
+  {  // obstacle check can be switched off
+    Memory m;
+    Tuning off = t;
+    off.obstacleCm = 0.0f;
+    CHECK(decide(seen(0.0f, -0.5f, 15.0f), m, off).move == Move::Forward);
+  }
+
+  {  // turning in place and searching are never blocked
+    Memory m;
+    CHECK(decide(seen(0.5f, -0.5f, 10.0f), m, t).move == Move::SpinRight);
+    Memory m2;
+    Observation none;
+    none.distCm = 10.0f;
+    CHECK(decide(none, m2, t).move == Move::SpinLeft);
   }
 
   {  // alignment comes before range: close but off to the side -> turn first

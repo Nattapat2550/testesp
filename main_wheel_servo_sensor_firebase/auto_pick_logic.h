@@ -19,6 +19,10 @@ struct Tuning {
   float tolY = 0.06f;        // ห่างจากจุดเล็งในแนวตั้งได้เท่านี้ถือว่าถึงแล้ว
   float tooCloseY = 0.20f;   // เลยจุดเล็งลงไปเกินนี้ = ใกล้เกิน ให้ถอยนิดหนึ่ง
   float grabDistCm = 9.0f;   // HC-SR04 วัดได้ใกล้กว่านี้ ถือว่าถึงระยะคีบ (0 = ไม่ใช้)
+  // สิ่งกีดขวาง: HC-SR04 เจอของใกล้กว่า obstacleCm แต่ YOLO บอกว่าเป้า (ยางลบ) ไม่ได้อยู่ใกล้
+  // = ของที่ขวางอยู่ไม่ใช่เป้า ให้หยุดรอคำสั่ง (0 = ปิด)
+  float obstacleCm = 20.0f;  // ค่าเดียวกับ OBSTACLE_CM ในสเก็ตช์หลัก
+  float nearY = 0.25f;       // เป้าอยู่ห่างจากจุดเล็งไม่เกินนี้ (แนวตั้ง) = ของที่ใกล้น่าจะเป็นเป้าเอง
   int turnMsPerUnit = 600;   // เวลาหมุนตัว (ms) ต่อความคลาด 1.0
   int fwdMsPerUnit = 900;    // เวลาเดินหน้า/ถอย (ms) ต่อความคลาด 1.0
   int minPulseMs = 80;
@@ -30,7 +34,7 @@ struct Tuning {
 };
 
 enum class Move { None, SpinLeft, SpinRight, Forward, Backward };
-enum class Action { DoMove, LookAgain, Grab, Fail };
+enum class Action { DoMove, LookAgain, Grab, Fail, Blocked };
 
 struct Observation {
   bool found = false;
@@ -73,6 +77,7 @@ inline Decision decide(const Observation& o, Memory& m, const Tuning& t) {
     }
     m.searchSteps++;
     // หมุนไปทางที่เห็นเป้าครั้งล่าสุด (ยังไม่เคยเห็น = หมุนซ้าย)
+    // หมุนอยู่กับที่ไม่ชนอะไร จึงไม่ต้องเช็กสิ่งกีดขวางตอนหา
     const Move dir = m.lastSeenCx > 0.0f ? Move::SpinRight : Move::SpinLeft;
     return {Action::DoMove, dir, t.searchPulseMs, "search"};
   }
@@ -86,8 +91,9 @@ inline Decision decide(const Observation& o, Memory& m, const Tuning& t) {
   const float ay = o.hasAim ? o.aimCy : t.aimCy;
   const float ex = o.cx - ax;
   const float ey = o.cy - ay;
-  const bool distClose = t.grabDistCm > 0.0f && isfinite(o.distCm) &&
-                         o.distCm > 0.0f && o.distCm <= t.grabDistCm;
+  const bool distValid = isfinite(o.distCm) && o.distCm > 0.0f;
+  const bool distClose = t.grabDistCm > 0.0f && distValid && o.distCm <= t.grabDistCm;
+  const bool somethingClose = t.obstacleCm > 0.0f && distValid && o.distCm < t.obstacleCm;
 
   if (fabsf(ex) > t.tolX) {
     const int ms = clampPulse(fabsf(ex) * t.turnMsPerUnit, t.minPulseMs, t.maxTurnMs);
@@ -97,8 +103,15 @@ inline Decision decide(const Observation& o, Memory& m, const Tuning& t) {
     const int ms = clampPulse(ey * t.fwdMsPerUnit, t.minPulseMs, t.maxFwdMs);
     return {Action::DoMove, Move::Backward, ms, "too_close"};
   }
-  if (ey >= -t.tolY || distClose) {
-    return {Action::Grab, Move::None, 0, distClose ? "in_range_ultrasonic" : "in_range"};
+  if (ey >= -t.tolY) {
+    return {Action::Grab, Move::None, 0, "in_range"};
+  }
+  // ข้างหน้ามีของใกล้ แต่ในภาพเป้ายังอยู่ไกล -> ของนั้นไม่ใช่เป้า
+  if (somethingClose && ey < -t.nearY) {
+    return {Action::Blocked, Move::None, 0, "obstacle"};
+  }
+  if (distClose) {
+    return {Action::Grab, Move::None, 0, "in_range_ultrasonic"};
   }
   const int ms = clampPulse(-ey * t.fwdMsPerUnit, t.minPulseMs, t.maxFwdMs);
   return {Action::DoMove, Move::Forward, ms, "approach"};
