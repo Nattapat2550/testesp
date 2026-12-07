@@ -1,10 +1,12 @@
 # Pickup Robot Discord Monitor
 
-The bot reads the pickup robot’s status and telemetry from Firebase Realtime Database and sends abnormal-condition and recovery alerts to Discord. It also provides `/ping`, `/status`, and `/sensors`. Its Firebase access is read-only, and the robot’s local safety system operates independently.
+The bot polls Firebase Realtime Database for pickup robot status and telemetry, sending automatic alerts to Discord when abnormal conditions are detected or resolved. It also provides `/ping`, `/status`, and `/sensors` commands. The bot only reads Firebase data, and the robot's local safety system operates independently.
 
-## Install and run
+## Local development
 
-Use **Python 3.14** and **uv**. The bot has its own dependency lockfile and virtual environment. Run these commands from the repository root on Windows.
+Use **Python 3.14** and **uv**. The bot has its own dependency lockfile and virtual environment. From the repository root, install the locked dependencies and copy `.env.example` to `.env` if you are setting up for the first time.
+
+Run these commands in Windows PowerShell.
 
 ```powershell
 cd discord_bot
@@ -12,7 +14,7 @@ uv sync --locked
 if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
 ```
 
-On Linux, use the following commands.
+On Linux, use these commands.
 
 ```sh
 cd discord_bot
@@ -20,7 +22,7 @@ uv sync --locked
 test -e .env || cp .env.example .env
 ```
 
-Fill in the new `.env` before starting the bot. Keep it private. An existing `.env` should be edited in place with the required settings.
+Fill in the required settings from the table below in your local `.env`. If it already exists, edit it in place. Enter cloud credentials directly in Railway Variables. Keep credential values out of commits, terminal commands, and shared logs.
 
 1. In the Discord Developer Portal, install the application in your server with the `bot` and `applications.commands` scopes. Copy the bot token and the destination’s numeric channel ID. A server text channel is the simplest destination.
 2. Grant the bot **View Channel**, **Send Messages**, and **Embed Links** in the destination. Threads require **Send Messages in Threads** in place of **Send Messages**. Allow the intended users to use application commands. The bot uses default intents.
@@ -28,50 +30,115 @@ Fill in the new `.env` before starting the bot. Keep it private. An existing `.e
 
 [Discord app setup](https://docs.discord.com/developers/quick-start/getting-started) · [Discord permissions](https://docs.discord.com/developers/topics/permissions) · [Firebase Auth REST API](https://firebase.google.com/docs/reference/rest/auth)
 
-```powershell
-uv run --locked python main.py
-```
-
-Run **one bot instance** with one SQLite database. Keep the process running on a host with Internet access for continuous monitoring. Press `Ctrl+C` to stop it. If `/status` shows a failed monitor, inspect the logs and restart the process after resolving the issue.
-
-| Environment variable | Default | Meaning |
-| --- | --- | --- |
-| `DISCORD_TOKEN` | Required | Bot token from the Discord Developer Portal |
-| `DISCORD_ALERT_CHANNEL_ID` | Required | Positive numeric ID of the destination channel or thread |
-| `FIREBASE_API_KEY` | Required | Firebase project’s web API key |
-| `FIREBASE_DB_URL` | Required | HTTPS Realtime Database root URL without credentials, path, query, or fragment |
-| `FIREBASE_EMAIL` | Required | Dedicated Firebase Auth account email |
-| `FIREBASE_PASSWORD` | Required | Firebase Auth account password |
-| `ALERT_DB_PATH` | `discord_bot/alerts.db` | SQLite database file. Use `/data/alerts.db` on Railway. |
-| `GATEWAY_TIMEOUT_SECONDS` | `30` | Maximum gateway sample age, inclusive |
-| `SENSOR_TIMEOUT_SECONDS` | `40` | Maximum age of a sensor node’s sample, inclusive |
-| `EXPECTED_SENSOR_NODES` | Empty | Comma-separated Firebase node IDs confirmed for your deployment |
-| `SENSOR_STARTUP_GRACE_SECONDS` | `40` | Time after the monitor starts before first alerting on absent expected nodes. Set `0` to alert on the first successful telemetry read. |
+| Environment variable           | Local default           | Meaning                                                                                                                                |
+| ------------------------------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `DISCORD_TOKEN`                | Required                | Bot token from the Discord Developer Portal                                                                                            |
+| `DISCORD_ALERT_CHANNEL_ID`     | Required                | Positive numeric ID of the destination channel or thread                                                                               |
+| `FIREBASE_API_KEY`             | Required                | Firebase project’s web API key                                                                                                         |
+| `FIREBASE_DB_URL`              | Required                | HTTPS Realtime Database root URL without credentials, path, query, or fragment                                                         |
+| `FIREBASE_EMAIL`               | Required                | Dedicated Firebase Auth account email                                                                                                  |
+| `FIREBASE_PASSWORD`            | Required                | Firebase Auth account password                                                                                                         |
+| `ALERT_DB_PATH`                | `discord_bot/alerts.db` | SQLite database file. Use `/data/alerts.db` on Railway.                                                                                |
+| `GATEWAY_TIMEOUT_SECONDS`      | `30`                    | Maximum gateway sample age, inclusive                                                                                                  |
+| `SENSOR_TIMEOUT_SECONDS`       | `40`                    | Maximum age of a sensor node’s sample, inclusive                                                                                       |
+| `EXPECTED_SENSOR_NODES`        | Empty                   | Comma-separated Firebase node IDs confirmed for your deployment                                                                        |
+| `SENSOR_STARTUP_GRACE_SECONDS` | `40`                    | Time after the monitor starts before first alerting on absent expected nodes. Set `0` to alert on the first successful telemetry read. |
 
 Process environment variables take precedence over `.env`. Timing values are finite seconds. Freshness timeouts must be positive and startup grace can be zero. With no expected IDs configured, the monitor discovers nodes from Firebase and remembers previously observed IDs in SQLite.
 
-## Railway deployment
+### Start and stop locally
 
-1. When ready to deploy, connect a Railway service to the repository and select the `feature/discord-railway` source branch. Set the service **Root Directory** to `/discord_bot`. Railway detects the `Dockerfile` there. Leave build and start overrides empty so the image supplies both commands. [Railway monorepo settings](https://docs.railway.com/deployments/monorepo) · [Railway Dockerfile builds](https://docs.railway.com/builds/dockerfiles)
-2. Attach a persistent volume to the service at `/data`. Set `ALERT_DB_PATH=/data/alerts.db` and enter the six required Discord and Firebase settings from the table in Railway Variables. A fresh database is created on first startup if the mounted directory is writable. [Railway volumes](https://docs.railway.com/volumes)
-3. Use one replica with Serverless disabled and the **On Failure** restart policy. Leave the HTTP health check path and public networking unset. This worker uses outbound connections to Discord and Firebase and requires no `PORT` setting. [Railway restart policies](https://docs.railway.com/deployments/restart-policy)
-4. After the first deployment, check the service logs for Discord login and `Robot monitoring started`. Run `/status` in Discord to verify polling and alert delivery. If carrying over an existing alert queue, follow the SQLite migration steps below before starting the Railway worker.
+Run the bot from `discord_bot/` with Internet access.
 
-The Docker build uses Linux Python 3.14 and `uv sync --locked --no-dev` to install the dependencies from `uv.lock`. Its start command runs `main.py` with the environment built into the image. The build context allowlist includes the bot source and dependency metadata. Keep credentials in Railway Variables and database files on the volume.
+```sh
+uv run main.py
+```
+
+Press `Ctrl+C` in that terminal to stop the local process. Run **one bot instance at a time**. Stop the Railway deployment before starting locally, and stop the local process before deploying or resuming on Railway. If `/status` shows a failed monitor, inspect the logs and restart the process after resolving the issue.
+
+### Run the tests
+
+From `discord_bot/`, run all **45 automated tests** with the locked, preinstalled dependencies.
+
+```sh
+uv run --offline --no-sync python -m unittest discover -s tests -v
+```
+
+The suite uses mock Discord and Firebase clients, fake credentials, and temporary SQLite databases. It exercises configured database paths, startup and runtime storage failures, delivery failures, restarts, ordering, partial batches, auth retry and concurrency, status and sensor responses, and malformed or stale data.
+
+## Railway setup
+
+### Create and configure the service
+
+1. Create a [Railway account](https://railway.com/), open the dashboard, and create an **Empty Project**. On the project canvas, select **New → Empty Service** and name it `discord-bot`. [Railway project and service setup](https://docs.railway.com/deployments/monorepo)
+2. In the service's **Variables** tab, enter the six required values from the environment table above. They are `DISCORD_TOKEN`, `DISCORD_ALERT_CHANNEL_ID`, `FIREBASE_API_KEY`, `FIREBASE_DB_URL`, `FIREBASE_EMAIL`, and `FIREBASE_PASSWORD`. Set any optional monitoring values you need for this environment. [Railway Variables](https://docs.railway.com/variables)
+3. From the project canvas, add a **Volume**, attach it to `discord-bot`, and set its mount path to `/data`. In the service's **Variables** tab, set `ALERT_DB_PATH=/data/alerts.db`. A writable mount lets the bot create the database on its first startup. [Railway volumes](https://docs.railway.com/volumes)
+4. Configure one replica and the **On Failure** restart policy. Disable Serverless if your plan exposes that setting. Leave the HTTP health check path and public networking unset. The worker uses outbound connections to Discord and Firebase, so leave `PORT` unset as well. Leave the root directory, build command, and start command at their defaults for the CLI upload. [Railway restart policies](https://docs.railway.com/deployments/restart-policy) · [Railway Dockerfile builds](https://docs.railway.com/builds/dockerfiles)
+5. Open **Details** in the canvas's staged changes banner and review the changes. Hold `Alt` (`Option` on macOS) while clicking **Deploy** to apply them without triggering a redeploy. Apply any pending configuration before uploading the bot. [Railway staged changes](https://docs.railway.com/deployments/staged-changes)
+
+If you later deploy through a connected GitHub source, select `feature/discord-railway` and set that service's **Root Directory** to `/discord_bot`. [Railway monorepo settings](https://docs.railway.com/deployments/monorepo)
+
+### Link and deploy from the CLI
+
+With Node.js and npm installed, run the following from the repository root on `feature/discord-railway`.
+
+```sh
+cd discord_bot
+npm install -g @railway/cli
+railway login
+railway link
+railway service
+```
+
+Complete the browser login, select the workspace, project, and environment you configured when prompted by `railway link`, then select `discord-bot` with `railway service`. Run `railway status` to confirm the target. [Railway CLI installation](https://docs.railway.com/cli) · [Project linking](https://docs.railway.com/cli/link) · [Service linking](https://docs.railway.com/cli/service)
+
+Stop the local bot before uploading. If preserving an existing alert queue, follow the [SQLite migration steps](#notification-delivery-and-sqlite) before starting the Railway worker. Run this command from inside `discord_bot/`.
+
+```sh
+railway up . --path-as-root --service discord-bot
+```
+
+The CLI uploads the current contents of `discord_bot/` as the deployment root and follows `.gitignore`. Keep private files outside the upload or covered by those ignore rules. The Dockerfile uses Linux Python 3.14 and `uv sync --locked --no-dev` with `uv.lock`, then runs `main.py` with the resulting environment. Its build context allowlist includes the bot source and dependency metadata. [Railway CLI deployment](https://docs.railway.com/cli/up)
+
+## Railway management
+
+### Check status and logs
+
+Run management commands from the linked `discord_bot/` directory. Use `railway status` to see the environment, deployment, and attached volume. Use `railway logs` to stream the worker's logs or `railway logs --lines 100` to fetch a snapshot. After deployment, look for `Logged in as` and `Robot monitoring started` in the logs, then run `/status` in Discord to verify polling and alert delivery. [Railway status](https://docs.railway.com/cli/status) · [Railway logs](https://docs.railway.com/cli/logs)
+
+Press `Ctrl+C` in `railway logs` to exit the local log viewer. The Railway worker keeps running when you close the terminal or turn off your computer.
+
+### Stop compute or bring the bot back
+
+To conserve credits, check the target with `railway status`, then run `railway down --service discord-bot` and confirm. This removes the latest successful deployment and stops its compute. Keep the service and its `/data` volume attached. In the service's **Deployments** tab, verify that the deployment is **Removed** and that no other deployment is running or queued. [Railway stop command](https://docs.railway.com/cli/down) · [Railway deployment actions](https://docs.railway.com/deployments/deployment-actions)
+
+To start the bot again after `railway down`, stop any local bot and run `railway up . --path-as-root --service discord-bot` from `discord_bot/`. This creates a fresh deployment on the same service and volume. To create a new deployment using previously uploaded source from an existing deployment, use `railway redeploy --service discord-bot`. [Railway deploy command](https://docs.railway.com/cli/up) · [Railway redeploy command](https://docs.railway.com/cli/redeploy)
+
+### Restart and verify SQLite persistence
+
+1. Let `/status` show that polling is running so the bot has had a chance to save alert states. Check that `alerts.db` appears under `/data` with `railway service files list /data --service discord-bot`. [Railway service files](https://docs.railway.com/cli/service#manage-files)
+2. Run `railway restart --service discord-bot` and confirm. Railway restarts the existing image without rebuilding it. [Railway restart command](https://docs.railway.com/cli/restart)
+3. Use `railway logs --lines 100` and check that the new startup line `Robot monitoring started with … saved alert states` reports a nonzero count after the previous run saved states. Confirm that `alerts.db` is still in `/data` and that `/status` shows polling and alert delivery have recovered. To check persistence across a new container, repeat the verification after `railway redeploy --service discord-bot`.
+
+### Monitor usage and trial credits
+
+Open the service's **Metrics** tab to see CPU, memory, disk, and network use. In **Workspace Settings → Usage**, review current and estimated costs and applied credits. Check the workspace billing or trial details for the remaining credit balance and expiry. `railway usage` shows a workspace usage summary from the CLI. [Railway metrics](https://docs.railway.com/observability/metrics) · [Project usage](https://docs.railway.com/projects/project-usage) · [Trial details](https://docs.railway.com/pricing/free-plan)
+
+The retained volume may still incur storage charges or use credits while compute is stopped. [Railway billing](https://docs.railway.com/pricing/understanding-your-bill)
 
 ## Firebase payloads and slash commands
 
-| Path | Expected JSON |
-| --- | --- |
-| `/status/gateway` | Object with `ts` in Unix seconds and Boolean `estop` and `obstacle`. Optional display fields are `wifi_rssi`, `uptime_s`, `free_heap`, and `buffered_items`. |
+| Path                | Expected JSON                                                                                                                                                                      |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/status/gateway`   | Object with `ts` in Unix seconds and Boolean `estop` and `obstacle`. Optional display fields are `wifi_rssi`, `uptime_s`, `free_heap`, and `buffered_items`.                       |
 | `/telemetry/latest` | Object keyed by node ID. Each node includes `ts` in Unix seconds and may include `seq`, `temp_c`, `ldr_raw`, `pitch_deg`, `roll_deg`, `ultrasonic_cm`, `hw485_a0`, and `hw485_d0`. |
 
 The standalone `firebase.py` diagnostic also checks `/commands/last_ack`. Use a separate diagnostic identity with read permission for that path if you need the check.
 
-| Command | Result |
-| --- | --- |
-| `/ping` | Shows Discord Gateway latency when available. |
-| `/status` | Shows gateway freshness, reported safety flags, and polling and delivery health. |
+| Command    | Result                                                                                                                                                                              |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/ping`    | Shows Discord Gateway latency when available.                                                                                                                                       |
+| `/status`  | Shows gateway freshness, reported safety flags, and polling and delivery health.                                                                                                    |
 | `/sensors` | Shows each usable sensor record, its freshness and validated readings. A valid sample older than 15 seconds may be labeled delayed until it crosses the configured stale threshold. |
 
 The monitor reads gateway and telemetry independently. It alerts on emergency-stop and obstacle transitions, missing or malformed safety flags in fresh gateway data, stale or missing samples, malformed telemetry, and Firebase read failures and recovery. An invalid safety flag leaves the prior alert state intact. Invalid, future, or missing timestamps are treated as stale or unknown. Use synchronized clocks on the producer and bot host. Known nodes that disappear can alert immediately on a successful telemetry read. The startup grace applies to expected IDs with no prior state and no record in the current telemetry response.
@@ -82,7 +149,7 @@ The bot signs in using Firebase Auth, refreshes tokens before expiry, and retrie
 
 ## Notification delivery and SQLite
 
-The monitor atomically writes the newest observed alert state and its notification text to SQLite. When `ALERT_DB_PATH` is unset or empty, the file is `alerts.db` beside `main.py`. A configured relative path is resolved from the process's starting working directory. Use an absolute path for a service. The database's parent directory must already exist, and startup exits with an `ALERT_DB_PATH` error if SQLite cannot open and write to the configured location.
+The monitor atomically writes the newest observed alert state and its notification text to SQLite. When `ALERT_DB_PATH` is unset or empty, the file is `alerts.db` beside `main.py`. The local database and Railway's `/data/alerts.db` are separate files, each with its own saved states and pending queue. A configured relative path is resolved from the process's starting working directory. Use an absolute path for a service. The database's parent directory must already exist, and startup exits with an `ALERT_DB_PATH` error if SQLite cannot open and write to the configured location.
 
 The worker sends queued rows in observation order and deletes a batch only after Discord accepts it. Batches respect the Discord embed description limit. Failed batches and later alerts stay queued for retry, including after a process restart. `/status` and the logs show delivery and runtime storage failures. Long outages can grow the queue, so check available disk space on the host. [Discord embed limits](https://docs.discord.com/developers/resources/message#embed-limits)
 
@@ -94,19 +161,9 @@ An existing database gains the queue table on startup and retains its saved aler
 
 Delivery is **at least once for durably queued alerts when storage is intact and Discord eventually accepts delivery**. A crash after Discord accepts a send, a timeout with an ambiguous result, or running multiple instances can produce duplicates. Polling only the latest snapshot can miss faults that start and clear between reads or while the bot is stopped. A stale heartbeat can reflect Wi-Fi, Firebase, clock, or publisher problems.
 
-## Testing and verification
-
-Run the simulated suite from `discord_bot/`.
-
-```powershell
-uv run python -m unittest discover -s tests -v
-```
-
-With the locked dependencies already synced, use `uv run --offline --no-sync python -m unittest discover -s tests -v` to keep uv offline as well. The suite uses mock Discord and Firebase clients, fake credentials, and temporary SQLite databases. It exercises configured database paths, startup and runtime storage failures, delivery failures, restarts, ordering, partial batches, auth retry and concurrency, status and sensor responses, and malformed or stale data.
-
-Live Discord delivery, team Firebase access rules, device behavior, and physical alert timing still require verification.
-
 ## Firmware and infrastructure follow-up
+
+Physical robot integration testing remains pending, including device behavior and alert timing. Live Discord delivery and team Firebase access rules still require verification on the deployment.
 
 - The checked-in Firebase producer hardcodes `estop = false`. The firmware team must publish the real E-stop state and verify activation and reset on hardware.
 - The firmware can publish `obstacle = false` after an invalid ultrasonic measurement. The bot reports the flag it receives. The firmware team must distinguish clear from invalid or unavailable.
