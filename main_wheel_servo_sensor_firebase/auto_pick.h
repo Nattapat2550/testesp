@@ -562,9 +562,12 @@ void autoPickLoop() {
 
   if (autoPickActive()) {
     const int slide = apSlidePattern();
-    if (ap.phase == AP_WAIT_USER && apUserTookWheels() && slide != 0) {
+    // โค้ดเดิมตั้ง webDriving (ปุ่มเว็บ) / voiceDriving (เสียง, Firebase) ทุกครั้งที่ผู้ใช้สั่งขับ
+    // ใช้จับกรณีผู้ใช้สั่งทิศเดียวกับที่หุ่นกำลังวิ่งอยู่ (ล้อไม่เปลี่ยน แต่ผู้ใช้สั่งแล้ว)
+    const bool userDrove = apUserTookWheels() || webDriving || voiceDriving;
+    if (ap.phase == AP_WAIT_USER && userDrove && slide != 0) {
       apBeginSidestep(slide);
-    } else if (apUserTookWheels()) {
+    } else if (userDrove) {
       // มีคนสั่งรถเอง (ปุ่มเว็บ/เสียง/Serial): ยกเลิก แต่ไม่หยุดคำสั่งของผู้ใช้
       for (int i = 0; i < 4; i++) ap.expect[i] = curDir[i];
       speedVal = ap.savedSpeed;
