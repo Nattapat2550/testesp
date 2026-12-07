@@ -184,6 +184,8 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
     async def test_status_displays_monitor_health_when_firebase_is_unavailable(self):
         self.bot.monitor_health.polling = "Failed. Check the bot logs."
         self.bot.monitor_health.delivery = "Stopped"
+        self.bot.monitor_health.vision = "Unavailable · Firebase read failed"
+        self.bot.monitor_health.activity = "Last reported 3s ago · [Simulation] Controller entered approach phase"
         self.bot.firebase.get.side_effect = FirebaseError("simulated failure")
 
         await self.bot.status(self.interaction)
@@ -192,6 +194,8 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         message = self.interaction.followup.send.await_args.args[0]
         self.assertIn("Polling: Failed", message)
         self.assertIn("Alert delivery: Stopped", message)
+        self.assertIn("Vision: Unavailable", message)
+        self.assertIn("Activity: Last reported 3s ago · [Simulation]", message)
 
     async def test_status_uses_configured_boundary_and_unreliable_flags_stay_unknown(self):
         for age, connection in ((12, "incomplete"), (12.5, "Stale")):

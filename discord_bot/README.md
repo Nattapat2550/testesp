@@ -1,6 +1,6 @@
 # Pickup Robot Discord Monitor
 
-The bot polls Firebase Realtime Database for pickup robot status and telemetry, sending automatic alerts to Discord when abnormal conditions are detected or resolved. It also provides `/ping`, `/status`, and `/sensors` commands. The bot only reads Firebase data, and the robot's local safety system operates independently.
+The bot polls Firebase Realtime Database for pickup robot status and telemetry, sending automatic alerts to Discord when abnormal conditions are detected or resolved. Optional monitors add camera detections and pickup controller activity. It provides `/ping`, `/status`, and `/sensors` and uses read-only Firebase access. The robot's local safety system operates independently.
 
 ## Local development
 
@@ -26,7 +26,7 @@ Fill in the required settings from the table below in your local `.env`. If it a
 
 1. In the Discord Developer Portal, install the application in your server with the `bot` and `applications.commands` scopes. Copy the bot token and the destination’s numeric channel ID. A server text channel is the simplest destination.
 2. Grant the bot **View Channel**, **Send Messages**, and **Embed Links** in the destination. Threads require **Send Messages in Threads** in place of **Send Messages**. Allow the intended users to use application commands. The bot uses default intents.
-3. Ask the Firebase maintainer for a dedicated Email/Password identity and the project’s web API key and HTTPS Realtime Database URL. Limit the bot identity to reads of `/status/gateway` and `/telemetry/latest` in the project’s Security Rules. Use a separate identity from writers and administrators.
+3. Ask the Firebase maintainer for a dedicated Email/Password identity and the project’s web API key and HTTPS Realtime Database URL. Grant read access to `/status/gateway` and `/telemetry/latest`, plus the paths required for any optional monitors below. Use a separate identity from writers and administrators.
 
 [Discord app setup](https://docs.discord.com/developers/quick-start/getting-started) · [Discord permissions](https://docs.discord.com/developers/topics/permissions) · [Firebase Auth REST API](https://firebase.google.com/docs/reference/rest/auth)
 
@@ -43,6 +43,11 @@ Fill in the required settings from the table below in your local `.env`. If it a
 | `SENSOR_TIMEOUT_SECONDS`       | `40`                    | Maximum age of a sensor node’s sample, inclusive                                                                                       |
 | `EXPECTED_SENSOR_NODES`        | Empty                   | Comma-separated Firebase node IDs confirmed for your deployment                                                                        |
 | `SENSOR_STARTUP_GRACE_SECONDS` | `40`                    | Time after the monitor starts before first alerting on absent expected nodes. Set `0` to alert on the first successful telemetry read. |
+| `VISION_MONITORING_ENABLED` | `false` | Read `/vision/result` and report camera detection changes and feed health. |
+| `VISION_TIMEOUT_SECONDS` | `30` | Maximum camera capture and inference result age. |
+| `ACTIVITY_MONITORING_ENABLED` | `false` | Read `/activity/latest` and page through `/activity/events`. |
+| `ACTIVITY_TIMEOUT_SECONDS` | `60` | Age at which `/status` labels the last activity report stale. Older retained events can still be delivered. |
+| `ACTIVITY_INCLUDE_SIMULATED` | `false` | Deliver explicitly labeled simulation and dry-run notifications. `/status` labels those modes whenever displayed. |
 
 Process environment variables take precedence over `.env`. Timing values are finite seconds. Freshness timeouts must be positive and startup grace can be zero. With no expected IDs configured, the monitor discovers nodes from Firebase and remembers previously observed IDs in SQLite.
 
@@ -58,13 +63,20 @@ Press `Ctrl+C` in that terminal to stop the local process. Run **one bot instanc
 
 ### Run the tests
 
-From `discord_bot/`, run all **45 automated tests** with the locked, preinstalled dependencies.
+From `discord_bot/`, run the full automated suite with the locked, preinstalled dependencies.
 
 ```sh
 uv run --offline --no-sync python -m unittest discover -s tests -v
 ```
 
 The suite uses mock Discord and Firebase clients, fake credentials, and temporary SQLite databases. It exercises configured database paths, startup and runtime storage failures, delivery failures, restarts, ordering, partial batches, auth retry and concurrency, status and sensor responses, and malformed or stale data.
+
+## Vision and activity monitoring
+
+Set the desired enable flags in `discord_bot/.env` locally or in Railway Variables for the worker. Grant the bot read access to `/vision/result` for vision and to `/activity/latest` and `/activity/events` for activity. The publisher has its own identity and [activity event contract](../docs/activity-events.md). `/status` shows camera age and detection, latest reported activity and age, and unavailable or incomplete feeds. Gateway, sensor, vision, and activity reads are evaluated independently.
+
+- **Vision.** The first fresh frame establishes a silent baseline even if it shows an eraser. Later fresh changes report object detected with label and confidence, or object no longer detected. The worker's `src_key` ties the capture timestamp, image length, and image suffix to the result. Duplicate and older frames are ignored. Distinct frames tied on both timestamps are evaluated in observation order. The bot remembers up to 64 keys for a capture timestamp and then waits for the next timestamp. Stale, malformed, missing, or unreadable data produces a feed alert and preserves the previous detection. A fresh current frame resumes the feed. Frame identity and detection persist across restarts. The feed exposes the latest processed image, so a transition between polls can be missed. The controller selects its own target independently of these camera alerts.
+- **Activity.** Alerts describe controller idle, searching, target lock, alignment, approach phase, selected target loss, pickup start, verification, and the terminal verified, unverified, or failed/aborted outcome. The terminal alert also reports that the attempt ended. A fresh Discord database starts at the existing head without replaying old events. Subsequent starts catch up from the stored cursor while events are retained. Missing or malformed history is reported. Simulation and dry-run notifications are opt-in and labeled. Activity freshness measures the age of the last report.
 
 ## Railway setup
 
@@ -138,7 +150,7 @@ The standalone `firebase.py` diagnostic also checks `/commands/last_ack`. Use a 
 | Command    | Result                                                                                                                                                                              |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `/ping`    | Shows Discord Gateway latency when available.                                                                                                                                       |
-| `/status`  | Shows gateway freshness, reported safety flags, and polling and delivery health.                                                                                                    |
+| `/status`  | Shows gateway freshness, reported safety flags, polling and delivery health, and enabled vision and activity feeds. |
 | `/sensors` | Shows each usable sensor record, its freshness and validated readings. A valid sample older than 15 seconds may be labeled delayed until it crosses the configured stale threshold. |
 
 The monitor reads gateway and telemetry independently. It alerts on emergency-stop and obstacle transitions, missing or malformed safety flags in fresh gateway data, stale or missing samples, malformed telemetry, and Firebase read failures and recovery. An invalid safety flag leaves the prior alert state intact. Invalid, future, or missing timestamps are treated as stale or unknown. Use synchronized clocks on the producer and bot host. Known nodes that disappear can alert immediately on a successful telemetry read. The startup grace applies to expected IDs with no prior state and no record in the current telemetry response.
@@ -150,6 +162,8 @@ The bot signs in using Firebase Auth, refreshes tokens before expiry, and retrie
 ## Notification delivery and SQLite
 
 The monitor atomically writes the newest observed alert state and its notification text to SQLite. When `ALERT_DB_PATH` is unset or empty, the file is `alerts.db` beside `main.py`. The local database and Railway's `/data/alerts.db` are separate files, each with its own saved states and pending queue. A configured relative path is resolved from the process's starting working directory. Use an absolute path for a service. The database's parent directory must already exist, and startup exits with an `ALERT_DB_PATH` error if SQLite cannot open and write to the configured location.
+
+Startup adds a metadata table for the vision baseline, accepted frame, and activity cursor. The bot commits this metadata alongside queued notifications. Existing saved states and queued messages carry forward. Keep the same Railway volume and `ALERT_DB_PATH=/data/alerts.db` across upgrades and restarts.
 
 The worker sends queued rows in observation order and deletes a batch only after Discord accepts it. Batches respect the Discord embed description limit. Failed batches and later alerts stay queued for retry, including after a process restart. `/status` and the logs show delivery and runtime storage failures. Long outages can grow the queue, so check available disk space on the host. [Discord embed limits](https://docs.discord.com/developers/resources/message#embed-limits)
 

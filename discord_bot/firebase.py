@@ -144,7 +144,7 @@ class FirebaseClient:
 
             return self.id_token, self.token_generation
 
-    async def get(self, path):
+    async def get(self, path, *, query=None):
         if self.session is None:
             raise FirebaseError("Firebase client has not started")
 
@@ -153,7 +153,7 @@ class FirebaseClient:
         try:
             for attempt in range(2):
                 token, generation = await self.ensure_token(rejected_generation)
-                async with self.session.get(url, params={"auth": token}, allow_redirects=False) as response:
+                async with self.session.get(url, params={**(query or {}), "auth": token}, allow_redirects=False) as response:
                     if response.status == 200:
                         return await response_json(response)
                     if response.status == 401 and attempt == 0:

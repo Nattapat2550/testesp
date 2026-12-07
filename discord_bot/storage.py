@@ -1,4 +1,5 @@
 
+import json
 import sqlite3
 from pathlib import Path
 from contextlib import closing
@@ -23,6 +24,12 @@ class AlertStorage:
                         message TEXT NOT NULL
                     )
                 """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS monitoring_metadata (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    )
+                """)
 
             # Existing tables can open read-only. Test SQLite's write and journal access
             # using the current header value, then roll back before it reaches the database.
@@ -43,7 +50,11 @@ class AlertStorage:
             for key, abnormal in rows
         }
 
-    def save(self, states, alerts=()):
+    def load_metadata(self):
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            return {key: json.loads(value) for key, value in conn.execute("SELECT key, value FROM monitoring_metadata")}
+
+    def save(self, states, alerts=(), metadata=None):
         with closing(sqlite3.connect(self.db_path)) as conn:
             with conn:
                 conn.executemany("""
@@ -59,6 +70,11 @@ class AlertStorage:
                     "INSERT INTO pending_notifications (message) VALUES (?)",
                     [(message,) for message in alerts]
                 )
+                if metadata:
+                    conn.executemany("""
+                        INSERT INTO monitoring_metadata (key, value) VALUES (?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """, [(key, json.dumps(value, allow_nan=False)) for key, value in metadata.items()])
 
     def pending(self, limit):
         with closing(sqlite3.connect(self.db_path)) as conn:
