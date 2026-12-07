@@ -1,0 +1,13 @@
+# Only files used by the Dockerfile enter the build context.
+**
+!Dockerfile
+!.python-version
+!pyproject.toml
+!uv.lock
+!README.md
+!config.py
+!firebase.py
+!main.py
+!monitor.py
+!storage.py
+!telemetry.py

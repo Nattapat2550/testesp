@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import math
+import sqlite3
 import traceback
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from dotenv import load_dotenv
 from config import BotSettings, ConfigurationError
 from firebase import FirebaseClient, FirebaseError
 from monitor import MonitorHealth, monitor_robot
+from storage import AlertStorage
 from telemetry import numeric_display, sample_age, sensor_nodes
 
 
@@ -44,9 +46,10 @@ def timestamp_display(data, age):
 
 
 class RobotBot(discord.Client):
-    def __init__(self, settings):
+    def __init__(self, settings, storage=None):
         super().__init__(intents=discord.Intents.default())
         self.settings = settings
+        self.storage = storage
         self.tree = app_commands.CommandTree(self)
         self.tree.command(name="ping", description="Check bot connectivity")(self.ping)
         self.tree.command(name="status", description="Show robot gateway status")(self.status)
@@ -61,7 +64,7 @@ class RobotBot(discord.Client):
         synced = await self.tree.sync()
         logger.info("Synced %d commands", len(synced))
         self.monitor_task = asyncio.create_task(
-            monitor_robot(self, self.settings.channel_id, self.settings.monitoring, self.monitor_health),
+            monitor_robot(self, self.settings.channel_id, self.settings.monitoring, self.monitor_health, self.storage),
             name="robot-monitor",
         )
         self.monitor_task.add_done_callback(self.monitor_finished)
@@ -203,9 +206,14 @@ def main():
     except ConfigurationError as error:
         raise SystemExit(str(error)) from None
 
+    try:
+        storage = AlertStorage(settings.alert_db_path)
+    except (sqlite3.Error, OSError, ValueError) as error:
+        raise SystemExit(f"Cannot initialize SQLite alert storage. Check ALERT_DB_PATH and write access ({error}).") from None
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
-        RobotBot(settings).run(settings.token, log_handler=None)
+        RobotBot(settings, storage).run(settings.token, log_handler=None)
     except discord.LoginFailure:
         raise SystemExit("Discord login rejected. Check DISCORD_TOKEN.") from None
 

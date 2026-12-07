@@ -3,8 +3,16 @@
 !.env.example
 
 .venv/
+venv/
 __pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 *.pyc
 
-alerts.db
-alerts.db-*
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*

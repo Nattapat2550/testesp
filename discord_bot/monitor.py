@@ -206,14 +206,14 @@ async def poll_robot(bot, previous, settings, grace_deadline):
     return current, alerts, failed_paths
 
 
-async def monitor_robot(bot, channel_id, settings=None, health=None):
+async def monitor_robot(bot, channel_id, settings=None, health=None, storage=None):
     settings = settings if settings is not None else MonitoringSettings()
     health = health if health is not None else MonitorHealth()
     await bot.wait_until_ready()
 
     grace_deadline = monotonic() + settings.startup_grace
     delivery = AlertDelivery(bot, channel_id, health)
-    storage = previous = observation = None
+    previous = observation = None
     next_storage_log = 0
 
     while not bot.is_closed():

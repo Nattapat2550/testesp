@@ -1,5 +1,9 @@
 import os
+import sqlite3
+import tempfile
 import unittest
+from contextlib import chdir
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -7,7 +11,8 @@ import discord
 
 from config import BotSettings, ConfigurationError, FirebaseSettings, MonitoringSettings
 from firebase import FirebaseError
-from main import RobotBot
+from main import RobotBot, main
+from storage import DB_PATH, AlertStorage
 
 
 ENV = {
@@ -65,6 +70,74 @@ class TestConfig(unittest.TestCase):
                     BotSettings.from_env()
                 if len(value) > 1:
                     self.assertNotIn(value, str(error.exception))
+
+
+class TestDatabasePath(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.default_path = self.root / "alerts.db"
+        self.enterContext(patch("storage.DB_PATH", self.default_path))
+        self.enterContext(patch("main.load_dotenv"))
+        self.enterContext(patch("main.logging.basicConfig"))
+        self.bot = self.enterContext(patch("main.RobotBot"))
+
+    def test_unset_and_empty_paths_use_the_local_default(self):
+        self.assertEqual(DB_PATH, Path(__file__).resolve().parents[1] / "alerts.db")
+        for environment in (ENV, {**ENV, "ALERT_DB_PATH": ""}):
+            with self.subTest(path=environment.get("ALERT_DB_PATH")), patch.dict(os.environ, environment, clear=True):
+                main()
+                _, storage = self.bot.call_args.args
+                self.assertEqual(storage.db_path, self.default_path)
+                self.assertTrue(self.default_path.is_file())
+
+    def test_configured_path_keeps_states_and_queue_across_restarts(self):
+        volume = self.root / "mounted volume"
+        volume.mkdir()
+        path = volume / "custom alerts.db"
+        with patch.dict(os.environ, {**ENV, "ALERT_DB_PATH": str(path)}, clear=True):
+            main()
+            _, storage = self.bot.call_args.args
+            storage.save({"estop": True}, ["Alert", "Recovery"])
+
+            main()
+            _, restarted = self.bot.call_args.args
+        self.assertEqual(restarted.db_path, path)
+        self.assertEqual(restarted.load(), {"estop": True})
+        pending = restarted.pending(10)
+        self.assertEqual([message for _, message in pending], ["Alert", "Recovery"])
+        restarted.acknowledge(pending[0][0])
+        self.assertEqual(AlertStorage(path).pending(10), pending[1:])
+        self.assertFalse(self.default_path.exists())
+
+    def test_relative_path_is_anchored_at_initialization(self):
+        with chdir(self.root):
+            storage = AlertStorage("relative.db")
+        storage.save({"obstacle": True}, ["Obstacle"])
+        self.assertEqual(storage.db_path, self.root / "relative.db")
+        self.assertEqual(AlertStorage(self.root / "relative.db").load(), {"obstacle": True})
+
+    def test_missing_database_directory_stops_startup(self):
+        path = self.root / "unmounted" / "alerts.db"
+        with patch.dict(os.environ, {**ENV, "ALERT_DB_PATH": str(path)}, clear=True):
+            with self.assertRaisesRegex(SystemExit, "ALERT_DB_PATH"):
+                main()
+        self.bot.assert_not_called()
+        self.assertFalse(path.parent.exists())
+        self.assertFalse(self.default_path.exists())
+
+    def test_existing_read_only_database_stops_startup(self):
+        path = self.root / "read-only.db"
+        AlertStorage(path).save({"estop": True}, ["Alert"])
+        # SQLite's read-only mode makes this test independent of host permissions.
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+        with (
+            patch.dict(os.environ, {**ENV, "ALERT_DB_PATH": str(path)}, clear=True),
+            patch("storage.sqlite3.connect", return_value=connection),
+            self.assertRaisesRegex(SystemExit, "ALERT_DB_PATH.*readonly"),
+        ):
+            main()
+        self.bot.assert_not_called()
+        self.assertEqual(AlertStorage(path).load(), {"estop": True})
 
 
 class TestBot(unittest.IsolatedAsyncioTestCase):

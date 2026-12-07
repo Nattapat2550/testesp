@@ -7,8 +7,9 @@ DB_PATH = Path(__file__).parent / "alerts.db"
 
 
 class AlertStorage:
-    def __init__(self):
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+    def __init__(self, db_path=None):
+        self.db_path = DB_PATH if db_path is None else Path(db_path).absolute()
+        with closing(sqlite3.connect(self.db_path)) as conn:
             with conn:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS alert_states (
@@ -23,8 +24,15 @@ class AlertStorage:
                     )
                 """)
 
+            # Existing tables can open read-only. Test SQLite's write and journal access
+            # using the current header value, then roll back before it reaches the database.
+            conn.execute("BEGIN IMMEDIATE")
+            version, = conn.execute("PRAGMA user_version").fetchone()
+            conn.execute(f"PRAGMA user_version = {version}")
+            conn.rollback()
+
     def load(self):
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             rows = conn.execute("""
                 SELECT key, abnormal
                 FROM alert_states
@@ -36,7 +44,7 @@ class AlertStorage:
         }
 
     def save(self, states, alerts=()):
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             with conn:
                 conn.executemany("""
                     INSERT INTO alert_states (key, abnormal)
@@ -53,13 +61,13 @@ class AlertStorage:
                 )
 
     def pending(self, limit):
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             return conn.execute("""
                 SELECT id, message FROM pending_notifications
                 ORDER BY id LIMIT ?
             """, (limit,)).fetchall()
 
     def acknowledge(self, through_id):
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with closing(sqlite3.connect(self.db_path)) as conn:
             with conn:
                 conn.execute("DELETE FROM pending_notifications WHERE id <= ?", (through_id,))
