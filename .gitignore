@@ -2,6 +2,7 @@
 serviceAccountKey.json
 *serviceAccount*.json
 *-firebase-adminsdk-*.json
+/worker_config.json
 
 # Python
 __pycache__/

@@ -176,6 +176,18 @@ An acknowledgment confirms acceptance of a command. Each arm step must also repo
 
 The Arduino team needs to agree on transport and baud rate, velocity units and signs or PWM mapping, arm completion feedback and timings, the range telemetry format and sample rate, gripper feedback, and watchdog behavior. See the [Arduino protocol proposal](docs/arduino-protocol.md) for the contract used by the Python adapter.
 
+## Firebase vision worker
+
+Run the vision worker from the repository root with `best.pt` present. In the Python environment for the worker, install its dependencies with `python -m pip install ultralytics opencv-python numpy requests`.
+
+Set these variables in the worker's process environment or in the deployment service's secret settings before running `python vision_worker.py`.
+
+- `FIREBASE_API_KEY` is the Firebase project's web API key.
+- `FIREBASE_DB_URL` is the HTTPS Realtime Database root URL.
+- `FIREBASE_EMAIL` and `FIREBASE_PASSWORD` are the credentials for a dedicated Firebase Auth account with read access to `/camera/latest` and write access to `/vision/result` and `/vision/annotated`.
+
+Rotate the password for any account previously configured in the committed `worker_config.json` and use the new password in the worker's environment.
+
 ## Activity notifications
 
 The pickup controller can publish activity transitions to Firebase from a background SQLite outbox. Publication is opt-in and independent of local control. Simulation, camera dry runs, and hardware sessions carry distinct modes. See the [activity event contract](docs/activity-events.md) for the publisher environment, Firebase permissions, retention, and offline testing. The [Discord monitor](discord_bot/README.md#vision-and-activity-monitoring) also supports camera detection notifications from the separate Firebase vision worker.
