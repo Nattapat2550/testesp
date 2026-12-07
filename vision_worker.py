@@ -1,26 +1,20 @@
 """
 vision_worker.py — รอภาพใหม่จาก Firebase -> Detect ยางลบด้วย best.pt -> เขียนผลกลับ Firebase
 
-ล็อกอินด้วย email/password เดียวกับที่ใช้เข้า dashboard (ไม่ต้องใช้ serviceAccountKey.json)
+ล็อกอินด้วยบัญชี Firebase สำหรับ vision worker ตามที่ตั้งค่าใน environment variables (ดู README.md)
 
 ติดตั้ง:  python -m pip install ultralytics opencv-python numpy requests
 ต้องมี:   best.pt
-          worker_config.json  (ดูตัวอย่างใน worker_config.example.json — ห้าม push ขึ้น GitHub)
 """
 import base64
-import json
+import os
 import time
+from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
 import requests
 from ultralytics import YOLO
-
-CFG = json.load(open("worker_config.json", encoding="utf-8"))
-API_KEY = CFG["api_key"]
-DB_URL = CFG["db_url"].rstrip("/")
-EMAIL = CFG["email"]
-PASSWORD = CFG["password"]
 
 MODEL_PATH = "best.pt"
 CONF_TH = 0.5
@@ -28,33 +22,73 @@ POLL_SEC = 0.2            # เช็กภาพใหม่ทุกกี่�
 # class ใน best.pt ของเรา: "black-eraser", "wrapped eraser"
 TARGET_CLASSES = {"black-eraser", "wrapped eraser"}
 
-model = YOLO(MODEL_PATH)
-http = requests.Session()
+
+def load_firebase_config():
+    names = ("FIREBASE_API_KEY", "FIREBASE_DB_URL", "FIREBASE_EMAIL", "FIREBASE_PASSWORD")
+    values = [os.getenv(name, "") for name in names]
+    missing = [name for name, value in zip(names, values) if not value.strip()]
+    if missing:
+        raise SystemExit("Set these Firebase environment variables: " + ", ".join(missing))
+
+    api_key, db_url, email, password = values
+    db_url = db_url.strip().rstrip("/")
+    try:
+        url = urlsplit(db_url)
+        valid_url = (url.scheme == "https" and url.hostname and url.username is None and url.password is None
+                     and not url.path and (url.port is None or url.port > 0)
+                     and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c in "?#\\" for c in db_url))
+    except ValueError:
+        valid_url = False
+    if not valid_url:
+        raise SystemExit("FIREBASE_DB_URL must be an HTTPS database root URL without credentials.")
+    return api_key.strip(), db_url, email.strip(), password
+
 
 # ---------------- Auth (เหมือนใน dashboard.html) ----------------
 _tok = {"id": "", "refresh": "", "exp": 0}
 
 
+def require_firebase_success(response):
+    if not 200 <= response.status_code < 300:
+        raise requests.HTTPError(response=response)
+
+
+def firebase_error_message(error):
+    if error.response is not None:
+        return f"Firebase request failed (HTTP {error.response.status_code})."
+    return "Firebase connection or response failed."
+
+
+def update_token(response, id_field, refresh_field, expiry_field):
+    try:
+        data = response.json()
+        id_token = data[id_field]
+        refresh_token = data[refresh_field]
+        expires_in = int(data.get(expiry_field, 3600))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise requests.RequestException("Invalid Firebase authentication response.") from None
+    _tok.update(id=id_token, refresh=refresh_token, exp=time.time() + expires_in - 300)
+
+
 def sign_in():
     r = http.post(
-        "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + API_KEY,
-        json={"email": EMAIL, "password": PASSWORD, "returnSecureToken": True}, timeout=15)
-    j = r.json()
-    if not r.ok:
-        raise SystemExit("ล็อกอินไม่สำเร็จ: " + j.get("error", {}).get("message", str(r.status_code)))
-    _tok.update(id=j["idToken"], refresh=j["refreshToken"],
-                exp=time.time() + int(j.get("expiresIn", 3600)) - 300)
-    print("ล็อกอินสำเร็จ:", EMAIL)
+        "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword",
+        params={"key": API_KEY},
+        json={"email": EMAIL, "password": PASSWORD, "returnSecureToken": True},
+        timeout=15, allow_redirects=False)
+    require_firebase_success(r)
+    update_token(r, "idToken", "refreshToken", "expiresIn")
+    print("ล็อกอินสำเร็จ")
 
 
 def refresh():
-    r = http.post("https://securetoken.googleapis.com/v1/token?key=" + API_KEY,
-                  data={"grant_type": "refresh_token", "refresh_token": _tok["refresh"]}, timeout=15)
-    if not r.ok:
+    r = http.post("https://securetoken.googleapis.com/v1/token", params={"key": API_KEY},
+                  data={"grant_type": "refresh_token", "refresh_token": _tok["refresh"]},
+                  timeout=15, allow_redirects=False)
+    if r.status_code >= 400:
         return sign_in()
-    j = r.json()
-    _tok.update(id=j["id_token"], refresh=j["refresh_token"],
-                exp=time.time() + int(j.get("expires_in", 3600)) - 300)
+    require_firebase_success(r)
+    update_token(r, "id_token", "refresh_token", "expires_in")
 
 
 def token():
@@ -66,20 +100,20 @@ def token():
 
 
 def db_get(path):
-    r = http.get(f"{DB_URL}{path}.json", params={"auth": token()}, timeout=15)
+    r = http.get(f"{DB_URL}{path}.json", params={"auth": token()}, timeout=15, allow_redirects=False)
     if r.status_code == 401:
         _tok["exp"] = 0
-        r = http.get(f"{DB_URL}{path}.json", params={"auth": token()}, timeout=15)
-    r.raise_for_status()
+        r = http.get(f"{DB_URL}{path}.json", params={"auth": token()}, timeout=15, allow_redirects=False)
+    require_firebase_success(r)
     return r.json()
 
 
 def db_put(path, data):
-    r = http.put(f"{DB_URL}{path}.json", params={"auth": token()}, json=data, timeout=15)
+    r = http.put(f"{DB_URL}{path}.json", params={"auth": token()}, json=data, timeout=15, allow_redirects=False)
     if r.status_code == 401:
         _tok["exp"] = 0
-        r = http.put(f"{DB_URL}{path}.json", params={"auth": token()}, json=data, timeout=15)
-    r.raise_for_status()
+        r = http.put(f"{DB_URL}{path}.json", params={"auth": token()}, json=data, timeout=15, allow_redirects=False)
+    require_firebase_success(r)
 
 
 # ---------------- Vision ----------------
@@ -153,7 +187,15 @@ def process(data, key):
 
 
 def main():
-    token()
+    global API_KEY, DB_URL, EMAIL, PASSWORD, http, model
+    API_KEY, DB_URL, EMAIL, PASSWORD = load_firebase_config()
+    http = requests.Session()
+    try:
+        token()
+    except requests.RequestException as error:
+        raise SystemExit(firebase_error_message(error)) from None
+
+    model = YOLO(MODEL_PATH)
     model(np.zeros((480, 640, 3), np.uint8), verbose=False)   # warm-up: ภาพแรกจะได้ไม่ช้า
     print("รอภาพใหม่ที่ camera/latest ... (Ctrl+C เพื่อหยุด)")
     last_key, last_ts, n = None, object(), 0
@@ -171,8 +213,8 @@ def main():
                     if key != last_key:          # ภาพใหม่เท่านั้น
                         last_key = key
                         process(data, key)
-        except requests.RequestException as e:
-            print("เน็ต/Firebase error:", e)
+        except requests.RequestException as error:
+            print(firebase_error_message(error))
             time.sleep(2)
         time.sleep(POLL_SEC)
 

@@ -6,6 +6,7 @@
 !uv.lock
 !README.md
 !config.py
+!docker_entrypoint.py
 !firebase.py
 !main.py
 !monitor.py
