@@ -39,6 +39,15 @@ class TestFirebase(unittest.IsolatedAsyncioTestCase):
         self.client = FirebaseClient(FirebaseSettings("test-key", "https://database.invalid/", "test@example.invalid", "test-password"))
         self.client.session = Mock()
 
+    async def test_event_query_is_applied_to_authenticated_read(self):
+        self.client.session.post.return_value = sign_in()
+        self.client.session.get.return_value = reply(200, {})
+        query = {"orderBy": '"$key"', "startAt": '"e0000000000000000001"', "limitToFirst": "100"}
+        self.assertEqual(await self.client.get("/activity/events", query=query), {})
+        self.client.session.get.assert_called_once_with(
+            "https://database.invalid/activity/events.json", params={**query, "auth": "test-id"}, allow_redirects=False,
+        )
+
     async def test_rejected_refresh_signs_in_once_and_retries_the_read(self):
         self.client.session.post.side_effect = [sign_in(), reply(400, {"error": {"message": "INVALID_REFRESH_TOKEN"}}), sign_in("test-renewed")]
         self.client.session.get.side_effect = [reply(401), reply(200, {"ts": 123})]

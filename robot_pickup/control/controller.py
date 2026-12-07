@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 from math import copysign, isfinite
 
+from robot_pickup.activity import ActivityRecorder
 from robot_pickup.communication.commands import ARM_COMMANDS, STOP, Command, CommandKind, CommandLink
 from robot_pickup.models import Detection, DistanceReading, Scene, is_fresh
 from robot_pickup.sensors.association import TargetRanger
@@ -27,6 +28,19 @@ class PickupResult(str, Enum):
     VERIFIED = "verified"
     UNVERIFIED = "unverified"
     FAILED = "failed"
+
+
+STATE_ACTIVITY = {
+    State.SEARCH: "searching",
+    State.ALIGN: "aligning",
+    State.APPROACH: "approaching",
+    State.VERIFY: "verifying",
+}
+RESULT_ACTIVITY = {
+    PickupResult.VERIFIED: "pickup_verified",
+    PickupResult.UNVERIFIED: "pickup_unverified",
+    PickupResult.FAILED: "pickup_failed",
+}
 
 
 @dataclass(frozen=True)
@@ -122,13 +136,15 @@ class PickupController:
 
     def __init__(
         self, link: CommandLink, distance: FilteredDistance, ranger: TargetRanger,
-        settings: ControllerSettings, policy: TargetPolicy,
+        settings: ControllerSettings, policy: TargetPolicy, activity: ActivityRecorder | None = None,
     ) -> None:
         self.settings = settings
         self._link = link
         self._distance = distance
         self._ranger = ranger
         self._policy = policy
+        self._activity = activity
+        self._last_activity: str | None = None
         self.state = State.IDLE
         self.result: PickupResult | None = None
         self.reason = ""
@@ -136,6 +152,7 @@ class PickupController:
         self._search_since = 0.0
         self._motion_since = 0.0
         self._target_id: int | None = None
+        self._target_label: str | None = None
         self._target_seen = 0.0
         self._aligned_at: float | None = None
         self._braking = False
@@ -145,6 +162,7 @@ class PickupController:
         self._action_index = 0
         self._action_sequence: int | None = None
         self._action_sent_at = 0.0
+        self._report("idle")
 
     @property
     def terminal(self) -> bool:
@@ -156,9 +174,11 @@ class PickupController:
             self._transition(State.SEARCH, now)
             self._link.set_motion(STOP, now)
 
-    def abort(self, now: float, reason: str) -> None:
+    def abort(self, now: float, reason: str, *, target_lost: bool = False) -> None:
         if self.state is not State.IDLE and not self.terminal:
             self._link.emergency_stop(now)
+            if target_lost:
+                self._report("target_lost", reason=reason)
             self.result, self.reason = PickupResult.FAILED, reason
             self._transition(State.RECOVER, now)
             LOG.warning("Pickup aborted: %s", reason)
@@ -201,7 +221,27 @@ class PickupController:
 
     def _transition(self, state: State, now: float) -> None:
         LOG.info("%s -> %s", self.state.value, state.value)
+        changed = self.state is not state
         self.state, self._state_since = state, now
+        if not changed or self._activity is None:
+            return
+        if state in STATE_ACTIVITY:
+            self._report(STATE_ACTIVITY[state])
+        elif self.terminal and self.result is not None:
+            self._report(RESULT_ACTIVITY[self.result], self.result, self.reason)
+            self._report("attempt_completed", self.result, self.reason)
+
+    def _report(self, activity: str, result: PickupResult | None = None, reason: str = "") -> None:
+        if self._activity is None or activity == self._last_activity:
+            return
+        try:
+            self._activity.report(activity, self.state.value, target_id=self._target_id,
+                                  target_label=self._target_label, result=result.value if result else None,
+                                  reason=" ".join(reason.split())[:256] or None)
+        except Exception as error:
+            LOG.error("Activity reporting failed (%s)", type(error).__name__)
+        else:
+            self._last_activity = activity
 
     def _status(self, target: Detection | None = None, target_cm: float | None = None,
                 beam_cm: float | None = None) -> ControlStatus:
@@ -224,8 +264,10 @@ class PickupController:
             self._transition(State.SEARCH, now)
         elif self._link.stopped:
             self._target_id = candidate.object_id
+            self._target_label = candidate.label[:80]
             self._target_seen = scene.observed_at
             self._motion_since = now
+            self._report("target_locked")
             self._realign(now)
             return candidate
         return None
@@ -245,7 +287,7 @@ class PickupController:
             return
         if target is None:
             if now - self._target_seen >= self.settings.target_timeout_s:
-                self.abort(now, "selected target was lost")
+                self.abort(now, "selected target was lost", target_lost=True)
             elif self.state is State.APPROACH:
                 self._realign(now)
             else:
@@ -349,6 +391,8 @@ class PickupController:
         if sequence is not None:
             self._action_sequence = sequence
             self._action_sent_at = now
+            if self._action_index == 0:
+                self._report("pickup_started")
 
     def _verify(self, now: float) -> None:
         feedback = self._link.grip

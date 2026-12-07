@@ -175,3 +175,7 @@ python -m robot_pickup --source http://192.168.1.50:81/stream --config config/pi
 An acknowledgment confirms acceptance of a command. Each arm step must also report completion. A fresh gripper reading correlated with the last arm step determines the pickup result. Exit code `0` means verified pickup or normal preview exit, `2` means an error or failed pickup, `3` means an unverified pickup, and `130` means the operator ended an active run.
 
 The Arduino team needs to agree on transport and baud rate, velocity units and signs or PWM mapping, arm completion feedback and timings, the range telemetry format and sample rate, gripper feedback, and watchdog behavior. See the [Arduino protocol proposal](docs/arduino-protocol.md) for the contract used by the Python adapter.
+
+## Activity notifications
+
+The pickup controller can publish activity transitions to Firebase from a background SQLite outbox. Publication is opt-in and independent of local control. Simulation, camera dry runs, and hardware sessions carry distinct modes. See the [activity event contract](docs/activity-events.md) for the publisher environment, Firebase permissions, retention, and offline testing. The [Discord monitor](discord_bot/README.md#vision-and-activity-monitoring) also supports camera detection notifications from the separate Firebase vision worker.

@@ -71,7 +71,7 @@ class SimulatedScene:
 
 
 class Simulation:
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, activity=None) -> None:
         if config.perception.backend != "hsv":
             raise ValueError("the built-in simulation uses the HSV detector")
         color = next((color for color in config.perception.colors
@@ -85,7 +85,7 @@ class Simulation:
         self.arduino = MockArduino(on_action=self._scene.act, supports_combined_velocity=config.serial.combined_velocity)
         distance = FilteredDistance(SimulatedDistance(self._scene.measure), config.distance)
         self.controller = PickupController(CommandLink(self.arduino, config.link), distance,
-                                           BeamAssociation(self.beam), config.control, config.target)
+                                           BeamAssociation(self.beam), config.control, config.target, activity)
         self._ticks = 0
 
     def step(self) -> tuple[VisionSnapshot, ControlStatus]:

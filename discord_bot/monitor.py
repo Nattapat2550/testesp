@@ -10,6 +10,7 @@ import discord
 
 from config import MonitoringSettings
 from firebase import FirebaseError
+from observations import poll_activity, poll_vision
 from storage import AlertStorage
 from telemetry import is_stale, sensor_nodes
 
@@ -20,12 +21,16 @@ DELIVERY_TIMEOUT = 10
 EMBED_DESCRIPTION_LIMIT = 4096
 DELIVERY_PAGE_SIZE = 100
 LOG_REPEAT_INTERVAL = 60
+OPTIONAL_CHECK_FAILED = "Unavailable · Monitoring check failed"
+OPTIONAL_METADATA_INVALID = "Unavailable · Stored monitoring metadata is invalid"
 
 
 @dataclass
 class MonitorHealth:
     polling: str = "Starting"
     delivery: str = "Checking alert channel"
+    vision: str = "Disabled"
+    activity: str = "Disabled"
 
 
 def notification_batches(pending):
@@ -206,14 +211,29 @@ async def poll_robot(bot, previous, settings, grace_deadline):
     return current, alerts, failed_paths
 
 
+async def poll_optional(check, feature, firebase, metadata, settings, health):
+    try:
+        return await check(firebase, metadata, settings, time.time)
+    except Exception as error:
+        if getattr(health, feature) != OPTIONAL_CHECK_FAILED:
+            logger.warning("%s monitoring check failed (%s)", feature, type(error).__name__)
+        return {}, [], OPTIONAL_CHECK_FAILED
+
+
 async def monitor_robot(bot, channel_id, settings=None, health=None, storage=None):
     settings = settings if settings is not None else MonitoringSettings()
     health = health if health is not None else MonitorHealth()
+    health.vision = "Starting" if settings.vision_enabled else "Disabled"
+    health.activity = "Starting" if settings.activity_enabled else "Disabled"
     await bot.wait_until_ready()
 
     grace_deadline = monotonic() + settings.startup_grace
     delivery = AlertDelivery(bot, channel_id, health)
+    optional = [(feature, check) for feature, check, enabled in (
+        ("vision", poll_vision, settings.vision_enabled), ("activity", poll_activity, settings.activity_enabled),
+    ) if enabled]
     previous = observation = None
+    metadata = None
     next_storage_log = 0
 
     while not bot.is_closed():
@@ -224,13 +244,37 @@ async def monitor_robot(bot, channel_id, settings=None, health=None, storage=Non
                 previous = await asyncio.to_thread(storage.load)
                 logger.info("Robot monitoring started with %d saved alert states", len(previous))
             if observation is None:
-                observation = await poll_robot(bot, previous, settings, grace_deadline)
+                if optional and metadata is None:
+                    try:
+                        metadata = await asyncio.to_thread(storage.load_metadata)
+                    except ValueError:
+                        if any(getattr(health, feature) != OPTIONAL_METADATA_INVALID for feature, _ in optional):
+                            logger.warning("Optional monitoring metadata is invalid. Existing cursors and frame state retained.")
+                        for feature, _ in optional:
+                            setattr(health, feature, OPTIONAL_METADATA_INVALID)
+                checks = [poll_robot(bot, previous, settings, grace_deadline)]
+                enabled_checks = optional if metadata is not None else []
+                checks.extend(poll_optional(check, feature, bot.firebase, metadata, settings, health)
+                              for feature, check in enabled_checks)
+                base, *extra = await asyncio.gather(*checks)
+                observation = base, dict(zip((feature for feature, _ in enabled_checks), extra))
 
-            current, alerts, failed_paths = observation
-            if current != previous:
-                await asyncio.to_thread(storage.save, current, alerts)
+            (current, alerts, failed_paths), extra = observation
+            updated = (metadata or {}).copy()
+            messages = list(alerts)
+            for changes, notifications, _ in extra.values():
+                updated.update(changes)
+                messages.extend(notifications)
+            if updated != (metadata or {}):
+                await asyncio.to_thread(storage.save, current, messages, updated)
+            elif current != previous or messages:
+                await asyncio.to_thread(storage.save, current, messages)
             previous = current
+            if metadata is not None:
+                metadata = updated
             observation = None
+            for feature, (_, _, status) in extra.items():
+                setattr(health, feature, status)
             health.polling = "Firebase read failed: " + ", ".join(failed_paths) if failed_paths else "Running"
             await delivery.flush(storage)
 

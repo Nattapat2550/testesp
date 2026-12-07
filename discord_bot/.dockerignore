@@ -9,5 +9,6 @@
 !firebase.py
 !main.py
 !monitor.py
+!observations.py
 !storage.py
 !telemetry.py

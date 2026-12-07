@@ -11,6 +11,8 @@ __pycache__/
 venv/
 .env
 wifi_secrets.h
+pickup-activity.sqlite3
+pickup-activity.sqlite3-*
 
 # ผลรันของ YOLO
 runs/
