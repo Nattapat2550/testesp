@@ -31,6 +31,13 @@
 #include <time.h>
 #include <limits.h>
 #include <climits>
+#include <driver/gpio.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+#include <soc/gpio_reg.h>
+#include <soc/soc.h>
 
 #include "secrets.h"
 
@@ -275,8 +282,96 @@ float mpuAx = NAN, mpuAy = NAN, mpuAz = NAN;   // หน่วย g
 float mpuGx = NAN, mpuGy = NAN, mpuGz = NAN;   // หน่วย °/s
 float mpuTemp = NAN, mpuPitch = NAN, mpuRoll = NAN;
 
-unsigned long tFast = 0, tAdc = 0, tMpuTry = 0, tDsReq = 0, tDsStart = 0;
-bool dsWaiting = false;
+struct MpuReading {
+  bool ok = false;
+  float ax = NAN, ay = NAN, az = NAN;
+  float gx = NAN, gy = NAN, gz = NAN;
+  float temp = NAN, pitch = NAN, roll = NAN;
+};
+
+static void readMpu(MpuReading& reading);
+
+struct MpuStartup {
+  bool busReady;
+  bool sensorReady;
+};
+
+struct EnvironmentReading {
+  float temp = NAN;
+  int ldr = 0, a0 = 0, d0 = 0;
+};
+
+static QueueHandle_t ultrasonicReadings = nullptr;
+static QueueHandle_t mpuReadings = nullptr;
+static QueueHandle_t environmentReadings = nullptr;
+static QueueHandle_t echoPulses = nullptr;
+static MpuStartup mpuStartup;
+
+static constexpr uint32_t ECHO_TIMEOUT_US = 25000;
+static constexpr uint32_t FAST_SAMPLE_MS = 100;
+static constexpr uint32_t ADC_SAMPLE_MS = 200;
+static constexpr uint32_t DS18_REQUEST_MS = 1000;
+static constexpr uint32_t DS18_CONVERSION_MS = 800;
+
+// Only the Echo ISR and ultrasonic task access this state, under echoMux.
+enum class EchoPhase : uint8_t { Idle, WaitingForRise, WaitingForFall };
+
+struct EchoCapture {
+  EchoPhase phase = EchoPhase::Idle;
+  uint32_t armedAtUs = 0;
+  uint32_t riseUs = 0;
+
+  void arm(uint32_t nowUs) {
+    armedAtUs = nowUs;
+    phase = EchoPhase::WaitingForRise;
+  }
+
+  uint32_t IRAM_ATTR recordEdge(uint32_t nowUs, bool high) {
+    if (phase == EchoPhase::Idle) return 0;
+    // Unsigned subtraction keeps the deadline and pulse width valid across wraparound.
+    if (nowUs - armedAtUs > ECHO_TIMEOUT_US) {
+      phase = EchoPhase::Idle;
+      return 0;
+    }
+    if (phase == EchoPhase::WaitingForRise) {
+      if (high) {
+        riseUs = nowUs;
+        phase = EchoPhase::WaitingForFall;
+      }
+      return 0;
+    }
+    phase = EchoPhase::Idle;
+    return high ? 0 : nowUs - riseUs;
+  }
+};
+
+static EchoCapture echoCapture;
+static portMUX_TYPE echoMux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool IRAM_ATTR echoIsHigh() {
+  // GPIO 15 is in the low GPIO input register on the ESP32-S3.
+  return (REG_READ(GPIO_IN_REG) & (1UL << PIN_ECHO)) != 0;
+}
+
+static void IRAM_ATTR onEchoEdge(void*) {
+  BaseType_t taskWoken = pdFALSE;
+  portENTER_CRITICAL_ISR(&echoMux);
+  const uint32_t nowUs = static_cast<uint32_t>(esp_timer_get_time());
+  const bool high = echoIsHigh();
+  const uint32_t pulseUs = echoCapture.recordEdge(nowUs, high);
+  // Serialize publication with disarming. The task never waits on the queue under this lock.
+  if (pulseUs != 0) xQueueOverwriteFromISR(echoPulses, &pulseUs, &taskWoken);
+  portEXIT_CRITICAL_ISR(&echoMux);
+  if (taskWoken == pdTRUE) portYIELD_FROM_ISR();
+}
+
+static bool setupEchoInterrupt() {
+  const esp_err_t installed = gpio_install_isr_service(0);
+  if (installed != ESP_OK && installed != ESP_ERR_INVALID_STATE) return false;
+  const auto pin = static_cast<gpio_num_t>(PIN_ECHO);
+  return gpio_set_intr_type(pin, GPIO_INTR_ANYEDGE) == ESP_OK &&
+         gpio_isr_handler_add(pin, onEchoEdge, nullptr) == ESP_OK;
+}
 
 bool mpuInit() {
   Wire1.beginTransmission(MPU_ADDR);
@@ -285,18 +380,11 @@ bool mpuInit() {
   return Wire1.endTransmission() == 0;
 }
 
-void readMpu() {
-  if (!mpuOk) {
-    if (millis() - tMpuTry < 2000) return;   // ลองต่อใหม่ทุก 2 วินาที
-    tMpuTry = millis();
-    mpuOk = mpuInit();
-    if (!mpuOk) return;
-  }
-
+static void readMpu(MpuReading& reading) {
   Wire1.beginTransmission(MPU_ADDR);
   Wire1.write(0x3B);   // ACCEL_XOUT_H
-  if (Wire1.endTransmission(false) != 0) { mpuOk = false; return; }
-  if (Wire1.requestFrom((int)MPU_ADDR, 14, 1) != 14) { mpuOk = false; return; }
+  if (Wire1.endTransmission(false) != 0) { reading.ok = false; return; }
+  if (Wire1.requestFrom((int)MPU_ADDR, 14, 1) != 14) { reading.ok = false; return; }
 
   int16_t ax = (Wire1.read() << 8) | Wire1.read();
   int16_t ay = (Wire1.read() << 8) | Wire1.read();
@@ -306,27 +394,39 @@ void readMpu() {
   int16_t gy = (Wire1.read() << 8) | Wire1.read();
   int16_t gz = (Wire1.read() << 8) | Wire1.read();
 
-  mpuAx = ax / 16384.0f;   // ช่วง ±2g
-  mpuAy = ay / 16384.0f;
-  mpuAz = az / 16384.0f;
-  mpuGx = gx / 131.0f;     // ช่วง ±250 °/s
-  mpuGy = gy / 131.0f;
-  mpuGz = gz / 131.0f;
-  mpuTemp = tp / 340.0f + 36.53f;
-  mpuRoll  = atan2f(mpuAy, mpuAz) * 180.0f / PI;
-  mpuPitch = atan2f(-mpuAx, sqrtf(mpuAy * mpuAy + mpuAz * mpuAz)) * 180.0f / PI;
+  reading.ax = ax / 16384.0f;   // ช่วง ±2g
+  reading.ay = ay / 16384.0f;
+  reading.az = az / 16384.0f;
+  reading.gx = gx / 131.0f;     // ช่วง ±250 °/s
+  reading.gy = gy / 131.0f;
+  reading.gz = gz / 131.0f;
+  reading.temp = tp / 340.0f + 36.53f;
+  reading.roll  = atan2f(reading.ay, reading.az) * 180.0f / PI;
+  reading.pitch = atan2f(-reading.ax, sqrtf(reading.ay * reading.ay + reading.az * reading.az)) * 180.0f / PI;
 }
 
-void readUltrasonic() {
+float readUltrasonic() {
+  // The previous window is disarmed before clearing its queued result.
+  xQueueReset(echoPulses);
   digitalWrite(PIN_TRIG, LOW);
   delayMicroseconds(2);
   digitalWrite(PIN_TRIG, HIGH);
   delayMicroseconds(10);
-  digitalWrite(PIN_TRIG, LOW);
 
-  // timeout 25 ms (~4 เมตร) กันบล็อกลูปนาน
-  unsigned long dur = pulseIn(PIN_ECHO, HIGH, 25000);
-  distCm = (dur == 0) ? NAN : dur * 0.0343f / 2.0f;
+  portENTER_CRITICAL(&echoMux);
+  const bool echoReady = !echoIsHigh();
+  if (echoReady) echoCapture.arm(static_cast<uint32_t>(esp_timer_get_time()));
+  gpio_set_level(static_cast<gpio_num_t>(PIN_TRIG), LOW);
+  portEXIT_CRITICAL(&echoMux);
+  if (!echoReady) return NAN;
+
+  // Allow one extra tick for tick alignment. The ISR enforces the 25 ms deadline.
+  uint32_t pulseUs = 0;
+  xQueueReceive(echoPulses, &pulseUs, pdMS_TO_TICKS(ECHO_TIMEOUT_US / 1000) + 1);
+  portENTER_CRITICAL(&echoMux);
+  echoCapture.phase = EchoPhase::Idle;
+  portEXIT_CRITICAL(&echoMux);
+  return pulseUs == 0 ? NAN : pulseUs * 0.0343f / 2.0f;
 }
 
 int readAdcAvg(int pin) {
@@ -335,37 +435,117 @@ int readAdcAvg(int pin) {
   return (int)(sum / 8);
 }
 
-// DS18B20 แบบไม่บล็อก: สั่งวัด แล้วรอ 800 ms ค่อยอ่าน
-void updateDs18() {
-  unsigned long now = millis();
-  if (!dsWaiting && now - tDsReq >= 1000) {
-    ds18.requestTemperatures();
-    tDsStart = now;
-    dsWaiting = true;
+static void delayUntilNextSample(TickType_t started, TickType_t period) {
+  const TickType_t elapsed = xTaskGetTickCount() - started;
+  // Leave a full interval after an overrun so late Echo edges cannot enter a catch-up window.
+  vTaskDelay(elapsed < period ? period - elapsed : period);
+}
+
+static void ultrasonicTask(void*) {
+  for (;;) {
+    const TickType_t started = xTaskGetTickCount();
+    const float reading = readUltrasonic();
+    xQueueOverwrite(ultrasonicReadings, &reading);
+    delayUntilNextSample(started, pdMS_TO_TICKS(FAST_SAMPLE_MS));
   }
-  if (dsWaiting && now - tDsStart >= 800) {
-    float t = ds18.getTempCByIndex(0);
-    tempC = (t == DEVICE_DISCONNECTED_C) ? NAN : t;
-    dsWaiting = false;
-    tDsReq = now;
+}
+
+static void mpuTask(void* argument) {
+  const auto startup = *static_cast<const MpuStartup*>(argument);
+  bool busReady = startup.busReady;
+  MpuReading reading;
+  reading.ok = startup.sensorReady;
+  uint32_t lastTry = 0;
+  for (;;) {
+    const TickType_t started = xTaskGetTickCount();
+    const uint32_t now = millis();
+    if (!reading.ok && now - lastTry >= 2000) {
+      lastTry = now;
+      if (!busReady) busReady = Wire1.begin(MPU_SDA, MPU_SCL);
+      reading.ok = busReady && mpuInit();
+    }
+    if (reading.ok) readMpu(reading);
+    xQueueOverwrite(mpuReadings, &reading);
+    delayUntilNextSample(started, pdMS_TO_TICKS(FAST_SAMPLE_MS));
+  }
+}
+
+static uint32_t timeUntilSample(uint32_t now, uint32_t since, uint32_t interval) {
+  const uint32_t elapsed = now - since;
+  return elapsed < interval ? interval - elapsed : 0;
+}
+
+static void environmentTask(void*) {
+  EnvironmentReading reading;
+  uint32_t lastAdc = 0, dsSince = 0;
+  bool dsWaiting = false;
+  for (;;) {
+    const uint32_t now = millis();
+    bool updated = false;
+    if (now - lastAdc >= ADC_SAMPLE_MS) {
+      lastAdc = now;
+      reading.ldr = readAdcAvg(PIN_LDR);
+      reading.a0 = readAdcAvg(PIN_HW_A0);
+      reading.d0 = digitalRead(PIN_HW_D0);
+      updated = true;
+    }
+
+    // Request conversion without blocking. Read it on a later task wake-up.
+    if (millis() - dsSince >= (dsWaiting ? DS18_CONVERSION_MS : DS18_REQUEST_MS)) {
+      if (dsWaiting) {
+        const float t = ds18.getTempCByIndex(0);
+        reading.temp = t == DEVICE_DISCONNECTED_C ? NAN : t;
+        updated = true;
+      } else {
+        ds18.requestTemperatures();
+      }
+      dsWaiting = !dsWaiting;
+      dsSince = millis();
+    }
+    if (updated) xQueueOverwrite(environmentReadings, &reading);
+
+    const uint32_t end = millis();
+    const uint32_t adcWait = timeUntilSample(end, lastAdc, ADC_SAMPLE_MS);
+    const uint32_t dsWait = timeUntilSample(end, dsSince, dsWaiting ? DS18_CONVERSION_MS : DS18_REQUEST_MS);
+    const TickType_t waitTicks = pdMS_TO_TICKS(adcWait < dsWait ? adcWait : dsWait);
+    vTaskDelay(waitTicks > 0 ? waitTicks : 1);
   }
 }
 
 void updateSensors() {
-  unsigned long now = millis();
+  if (ultrasonicReadings) xQueueReceive(ultrasonicReadings, &distCm, 0);
 
-  if (now - tFast >= 100) {          // ทุก 100 ms
-    tFast = now;
-    readUltrasonic();
-    readMpu();
+  MpuReading mpu;
+  if (mpuReadings && xQueueReceive(mpuReadings, &mpu, 0) == pdTRUE) {
+    mpuOk = mpu.ok;
+    mpuAx = mpu.ax;
+    mpuAy = mpu.ay;
+    mpuAz = mpu.az;
+    mpuGx = mpu.gx;
+    mpuGy = mpu.gy;
+    mpuGz = mpu.gz;
+    mpuTemp = mpu.temp;
+    mpuPitch = mpu.pitch;
+    mpuRoll = mpu.roll;
   }
-  if (now - tAdc >= 200) {           // ทุก 200 ms
-    tAdc = now;
-    ldrRaw = readAdcAvg(PIN_LDR);
-    hwA0   = readAdcAvg(PIN_HW_A0);
-    hwD0   = digitalRead(PIN_HW_D0);
+
+  EnvironmentReading environment;
+  if (environmentReadings && xQueueReceive(environmentReadings, &environment, 0) == pdTRUE) {
+    tempC = environment.temp;
+    ldrRaw = environment.ldr;
+    hwA0 = environment.a0;
+    hwD0 = environment.d0;
   }
-  updateDs18();
+}
+
+static bool startSensorTask(QueueHandle_t& readings, size_t size, TaskFunction_t task,
+                            const char* name, uint32_t stackBytes, UBaseType_t priority, void* argument) {
+  readings = xQueueCreate(1, size);
+  if (readings && xTaskCreate(task, name, stackBytes, argument, priority, nullptr) == pdPASS) return true;
+  if (readings) vQueueDelete(readings);
+  readings = nullptr;
+  Serial.printf("Sensor task unavailable: %s\n", name);
+  return false;
 }
 
 void sensorsInit() {
@@ -378,10 +558,27 @@ void sensorsInit() {
   ds18.begin();
   ds18.setWaitForConversion(false);
 
-  Wire1.begin(MPU_SDA, MPU_SCL);
-  mpuOk = mpuInit();
+  mpuStartup.busReady = Wire1.begin(MPU_SDA, MPU_SCL);
+  mpuStartup.sensorReady = mpuStartup.busReady && mpuInit();
+  mpuOk = mpuStartup.sensorReady;
   Serial.println(mpuOk ? "MPU-6050 พร้อม" : "ไม่พบ MPU-6050 (จะลองต่อใหม่ทุก 2 วินาที)");
   Serial.printf("DS18B20 พบ %d ตัว\n", ds18.getDeviceCount());
+
+  // After initialization, the workers are the only callers of their sensor drivers.
+  // Echo completion has the shortest deadline. MPU I2C runs at 100 ms.
+  // The slower ADC and DS18B20 work can yield to both. All stack sizes are in bytes.
+  echoPulses = xQueueCreate(1, sizeof(uint32_t));
+  if (!echoPulses || !setupEchoInterrupt()) {
+    if (echoPulses) vQueueDelete(echoPulses);
+    echoPulses = nullptr;
+    Serial.println("Ultrasonic Echo interrupt unavailable");
+  } else if (!startSensorTask(ultrasonicReadings, sizeof(float), ultrasonicTask, "ultrasonic", 3072, 3, nullptr)) {
+    gpio_isr_handler_remove(static_cast<gpio_num_t>(PIN_ECHO));
+    vQueueDelete(echoPulses);
+    echoPulses = nullptr;
+  }
+  if (!startSensorTask(mpuReadings, sizeof(MpuReading), mpuTask, "mpu6050", 4096, 2, &mpuStartup)) mpuOk = false;
+  startSensorTask(environmentReadings, sizeof(EnvironmentReading), environmentTask, "environment", 4096, 1, nullptr);
 }
 
 // แปลงเลขเป็น JSON (NAN -> null)
