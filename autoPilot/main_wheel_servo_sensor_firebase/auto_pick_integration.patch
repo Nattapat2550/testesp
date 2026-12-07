@@ -1,0 +1,137 @@
+--- a/main_wheel_servo_sensor_firebase/main_wheel_servo_sensor_firebase.ino
++++ b/main_wheel_servo_sensor_firebase/main_wheel_servo_sensor_firebase.ino
+@@ -3,7 +3,7 @@
+ //
+ // Serial:  w s a d q e z c j l r t f g x = ทิศ | 1-9, +, - = ความเร็ว
+ //          u i o p (ทดสอบทีละล้อ FL FR RL RR เดินหน้า) | U I O P (ถอย)
+-//          v = พิมพ์ค่าเซนเซอร์ทั้งหมด
++//          v = พิมพ์ค่าเซนเซอร์ทั้งหมด | k = ไปคีบอัตโนมัติ (x = ยกเลิก)
+ //
+ // ไลบรารีที่ต้องติดตั้ง: Adafruit PWM Servo Driver (+ Adafruit BusIO), OneWire, DallasTemperature
+ //
+@@ -440,6 +440,8 @@
+ #define V_ARM   3
+ #define V_GRIP  4
+ 
++#include "auto_pick.h"   // สั่งครั้งเดียวแล้วไปคีบเอง (ดู docs/auto-pick.md)
++
+ struct VoiceKw { const char* word; const char* label; int act; int arg; };
+ 
+ // เพิ่มคำพ้อง/คำที่ตัวถอดเสียงสะกดต่างกันได้ที่นี่ (label เดิมได้)
+@@ -521,12 +523,18 @@
+       text.indexOf("เบรค") >= 0 || text.indexOf("จอด") >= 0 ||
+       text.indexOf("stop") >= 0 || text.indexOf("halt") >= 0 ||
+       text.indexOf("brake") >= 0) {
++    autoPickAbort("หยุด");
+     stopAll();
+     voiceDriving = false;
+     Serial.println("เสียง: หยุด");
+     return "หยุด";
+   }
+ 
++  if (autoPickWanted(text)) {
++    autoPickStart("เสียง");
++    return "ไปคีบอัตโนมัติ";
++  }
++
+   const int n = sizeof(VOICE_KW) / sizeof(VOICE_KW[0]);
+   String did = "";
+   int i = 0, count = 0;
+@@ -752,7 +760,13 @@
+   firebaseActionOk = true;
+   Serial.printf("[Firebase] Execute action: %s\n", action.c_str());
+ 
++  if (action == "auto_pick") {
++    autoPickStart("Firebase");
++    return;
++  }
++
+   if (action == "stop") {
++    autoPickAbort("stop");
+     stopAll();
+     webDriving = false;
+     voiceDriving = false;
+@@ -1013,6 +1027,9 @@
+       continue;
+     }
+ 
++    // "capture" เป็นคำสั่งของกล้อง ไม่ใช่ของบอร์ดนี้ ปล่อยไว้ในคิว
++    if (strcmp(actionRaw, "capture") == 0) continue;
++
+     if (ts < selectedTs) {
+       selectedTs = ts;
+       selectedKey = key;
+@@ -1090,7 +1107,7 @@
+ 
+ <div class="card">
+   <h2>สั่งด้วยเสียง</h2>
+-  <div class="sub">เดินกลาง · ถอยกลาง · สไลด์ซ้าย/ขวา/หน้าซ้าย/หน้าขวา/หลังซ้าย/หลังขวา · หยุด<br>ฐานซ้าย/ฐานขวา · ขึ้น/ลง · เปิด/ปิด</div>
++  <div class="sub">เดินกลาง · ถอยกลาง · สไลด์ซ้าย/ขวา/หน้าซ้าย/หน้าขวา/หลังซ้าย/หลังขวา · หยุด<br>ฐานซ้าย/ฐานขวา · ขึ้น/ลง · เปิด/ปิด<br>ไปคีบ / เก็บยางลบ = ไปคีบเองอัตโนมัติ</div>
+   <select id="vlang" style="font-size:15px;padding:9px;border-radius:8px;border:1px solid #444;background:#000;color:#fff">
+     <option value="th-TH">ภาษาไทย (th-TH)</option>
+     <option value="en-US">English (en-US)</option>
+@@ -1348,6 +1365,7 @@
+ // ---------- API: รถ ----------
+ void handleDrive() {
+   String c = server.arg("c");
++  if (c == "x") autoPickAbort("กดหยุดบนเว็บ");
+   if (c.length() != 1 || !runDriveCmd(c.charAt(0))) {
+     server.send(400, "text/plain", "คำสั่งไม่ถูกต้อง");
+     return;
+@@ -1519,6 +1537,8 @@
+   if (cmd == '+') { setSpeed(speedVal + 20); return; }
+   if (cmd == '-') { setSpeed(speedVal - 20); return; }
+   if (cmd == 'v') { printSensors(); return; }
++  if (cmd == 'k') { autoPickStart("Serial"); return; }
++  if (cmd == 'x' || cmd == ' ') autoPickAbort("Serial");
+ 
+   if (runDriveCmd(cmd)) {      // คำสั่ง Serial ไม่ถูก failsafe หยุด
+     webDriving = false;
+@@ -1572,6 +1592,7 @@
+   server.on("/api/servo", HTTP_GET, handleServo);
+   server.on("/api/sensors", HTTP_GET, handleSensors);
+   server.on("/api/voice", HTTP_GET, handleVoice);
++  server.on("/api/auto", HTTP_GET, []() { autoPickHttp(server); });
+   server.onNotFound(handleNotFound);
+   server.begin();
+ 
+@@ -1587,6 +1608,9 @@
+   voiceWatchdog();
+   updateServoOutputs();
+   updateSensors();
+-  firebasePoll();
+-  firebasePublish();
++  autoPickLoop();
++  if (!autoPickMovingNow()) {   // ระหว่างล้อหมุนในโหมดอัตโนมัติ อย่าให้ HTTPS บล็อก
++    firebasePoll();
++    firebasePublish();
++  }
+ }
+\ No newline at end of file
+--- a/docs/index.html
++++ b/docs/index.html
+@@ -503,6 +503,7 @@
+         <div class="kw-ref-grid">
+           <div><strong>ฐานล้อ:</strong> เดินกลาง · ถอยกลาง · เดินหน้าเลี้ยวซ้าย · เดินหน้าเลี้ยวขวา · เดินหลังเลี้ยวซ้าย · เดินหลังเลี้ยวขวา · หมุนตัวซ้าย · หมุนตัวขวา · สไลด์ซ้าย · สไลด์ขวา · สไลด์หน้าซ้าย · สไลด์หน้าขวา · สไลด์หลังซ้าย · สไลด์หลังขวา · หยุด</div>
+           <div><strong>แขนกล:</strong> ฐานซ้าย · ฐานขวา · ขึ้น · ลง · เปิด · ปิด</div>
++          <div><strong>อัตโนมัติ:</strong> ไปคีบ · เก็บยางลบ (สั่งครั้งเดียว หุ่นหาเป้าแล้วคีบเอง · พูด "หยุด" เพื่อยกเลิก)</div>
+         </div>
+       </details>
+     </div>
+@@ -558,6 +559,8 @@
+ // คำสั่งเฉพาะเจาะจง (เช่น สไลด์หน้าซ้าย) ถูกจับก่อนคำสั่งสั้นกว่าเพื่อไม่ให้ชนกัน
+ const COMMANDS = [
+   { action:"stop",              group:"drive", icon:"■",  label:"หยุด",              words:["หยุด","เบรก","เบรค","จอด","stop","halt","brake"] },
++  // คีย์เวิร์ดยาวกว่า "คีบ"/"หยิบ"/"จับ" จึงชนะ arm_close เสมอ
++  { action:"auto_pick",         group:"auto",  icon:"★",  label:"ไปคีบอัตโนมัติ",    words:["ไปคีบ","ไปหยิบ","ไปจับ","ไปเก็บ","คีบอัตโนมัติ","อัตโนมัติ","เก็บยางลบ","หยิบยางลบ","คีบยางลบ","จับยางลบ","เอายางลบ","ยางลบ","autopick","pickup","fetch"] },
+   { action:"turn_front_left",   group:"drive", icon:"↰",  label:"เดินหน้าเลี้ยวซ้าย", words:["เดินหน้าเลี้ยวซ้าย","เดินเลี้ยวซ้าย","เดินหน้าซ้าย","หน้าเลี้ยวซ้าย","เลี้ยวซ้าย","turnfrontleft","turnforwardleft","curvefrontleft"] },
+   { action:"turn_front_right",  group:"drive", icon:"↱",  label:"เดินหน้าเลี้ยวขวา",  words:["เดินหน้าเลี้ยวขวา","เดินเลี้ยวขวา","เดินหน้าขวา","หน้าเลี้ยวขวา","เลี้ยวขวา","turnfrontright","turnforwardright","curvefrontright"] },
+   { action:"turn_back_left",    group:"drive", icon:"↲",  label:"เดินหลังเลี้ยวซ้าย", words:["เดินหลังเลี้ยวซ้าย","ถอยหลังเลี้ยวซ้าย","ถอยเลี้ยวซ้าย","เดินหลังซ้าย","ถอยหลังซ้าย","ถอยซ้าย","หลังเลี้ยวซ้าย","turnbackleft","turnbackwardleft","reverseleft","curvebackleft"] },
+@@ -844,6 +847,7 @@
+   armPad.className = "pad-arm";
+   ["base_left", "base_right", "arm_up", "arm_down", "arm_open", "arm_close"]
+     .forEach(act => armPad.appendChild(makeCmdBtn(act, "")));
++  armPad.appendChild(makeCmdBtn("auto_pick", ""));
+ 
+   manual.append(driveLabel, drivePad, turnPad, armLabel, armPad);
+ })();
