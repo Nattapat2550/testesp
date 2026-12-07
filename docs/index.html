@@ -503,6 +503,7 @@
         <div class="kw-ref-grid">
           <div><strong>ฐานล้อ:</strong> เดินกลาง · ถอยกลาง · เดินหน้าเลี้ยวซ้าย · เดินหน้าเลี้ยวขวา · เดินหลังเลี้ยวซ้าย · เดินหลังเลี้ยวขวา · หมุนตัวซ้าย · หมุนตัวขวา · สไลด์ซ้าย · สไลด์ขวา · สไลด์หน้าซ้าย · สไลด์หน้าขวา · สไลด์หลังซ้าย · สไลด์หลังขวา · หยุด</div>
           <div><strong>แขนกล:</strong> ฐานซ้าย · ฐานขวา · ขึ้น · ลง · เปิด · ปิด</div>
+          <div><strong>อัตโนมัติ:</strong> ไปคีบ · เก็บยางลบ (สั่งครั้งเดียว หุ่นหาเป้าแล้วคีบเอง · พูด "หยุด" เพื่อยกเลิก)</div>
         </div>
       </details>
     </div>
@@ -558,6 +559,8 @@ const store = {
 // คำสั่งเฉพาะเจาะจง (เช่น สไลด์หน้าซ้าย) ถูกจับก่อนคำสั่งสั้นกว่าเพื่อไม่ให้ชนกัน
 const COMMANDS = [
   { action:"stop",              group:"drive", icon:"■",  label:"หยุด",              words:["หยุด","เบรก","เบรค","จอด","stop","halt","brake"] },
+  // คีย์เวิร์ดยาวกว่า "คีบ"/"หยิบ"/"จับ" จึงชนะ arm_close เสมอ
+  { action:"auto_pick",         group:"auto",  icon:"★",  label:"ไปคีบอัตโนมัติ",    words:["ไปคีบ","ไปหยิบ","ไปจับ","ไปเก็บ","คีบอัตโนมัติ","อัตโนมัติ","เก็บยางลบ","หยิบยางลบ","คีบยางลบ","จับยางลบ","เอายางลบ","ยางลบ","autopick","pickup","fetch"] },
   { action:"turn_front_left",   group:"drive", icon:"↰",  label:"เดินหน้าเลี้ยวซ้าย", words:["เดินหน้าเลี้ยวซ้าย","เดินเลี้ยวซ้าย","เดินหน้าซ้าย","หน้าเลี้ยวซ้าย","เลี้ยวซ้าย","turnfrontleft","turnforwardleft","curvefrontleft"] },
   { action:"turn_front_right",  group:"drive", icon:"↱",  label:"เดินหน้าเลี้ยวขวา",  words:["เดินหน้าเลี้ยวขวา","เดินเลี้ยวขวา","เดินหน้าขวา","หน้าเลี้ยวขวา","เลี้ยวขวา","turnfrontright","turnforwardright","curvefrontright"] },
   { action:"turn_back_left",    group:"drive", icon:"↲",  label:"เดินหลังเลี้ยวซ้าย", words:["เดินหลังเลี้ยวซ้าย","ถอยหลังเลี้ยวซ้าย","ถอยเลี้ยวซ้าย","เดินหลังซ้าย","ถอยหลังซ้าย","ถอยซ้าย","หลังเลี้ยวซ้าย","turnbackleft","turnbackwardleft","reverseleft","curvebackleft"] },
@@ -844,6 +847,7 @@ function makeCmdBtn(action, extraClass) {
   armPad.className = "pad-arm";
   ["base_left", "base_right", "arm_up", "arm_down", "arm_open", "arm_close"]
     .forEach(act => armPad.appendChild(makeCmdBtn(act, "")));
+  armPad.appendChild(makeCmdBtn("auto_pick", ""));
 
   manual.append(driveLabel, drivePad, turnPad, armLabel, armPad);
 })();
