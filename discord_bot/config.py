@@ -105,6 +105,7 @@ class BotSettings:
     channel_id: int
     firebase: FirebaseSettings
     monitoring: MonitoringSettings
+    alert_db_path: str | None = None
 
     @classmethod
     def from_env(cls):
@@ -117,4 +118,7 @@ class BotSettings:
         channel_id = int(channel)
         if not 0 < channel_id < 2**64:
             raise ConfigurationError("DISCORD_ALERT_CHANNEL_ID must be a positive numeric Discord channel ID.")
-        return cls(token, channel_id, FirebaseSettings.from_env(), MonitoringSettings.from_env())
+        return cls(
+            token, channel_id, FirebaseSettings.from_env(), MonitoringSettings.from_env(),
+            alert_db_path=os.getenv("ALERT_DB_PATH") or None,
+        )
