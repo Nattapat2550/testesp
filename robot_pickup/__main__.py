@@ -9,6 +9,7 @@ from time import monotonic
 
 import cv2
 
+from robot_pickup.activity import activity_recorder
 from robot_pickup.communication.commands import CommandLink, MockArduino
 from robot_pickup.communication.serial_adapter import SerialArduino
 from robot_pickup.config import Config, load_config
@@ -32,10 +33,13 @@ def _result(controller: PickupController, mode: str) -> int:
 
 
 def _run_simulation(config: Config, display: bool) -> int:
-    demo = Simulation(config)
-    window = DebugWindow() if display else None
-    pace = Event()
-    try:
+    with ExitStack() as stack:
+        demo = Simulation(config, stack.enter_context(activity_recorder("simulation")))
+        window = DebugWindow() if display else None
+        if window is not None:
+            stack.callback(window.close)
+        stack.callback(demo.stop)
+        pace = Event()
         while True:
             started = monotonic()
             snapshot, status = demo.step()
@@ -45,10 +49,6 @@ def _run_simulation(config: Config, display: bool) -> int:
                 return _result(demo.controller, "Simulated")
             if window is not None:
                 pace.wait(max(0, started + demo.interval_s - monotonic()))
-    finally:
-        demo.stop()
-        if window is not None:
-            window.close()
 
 
 def _run_camera(args: argparse.Namespace, config: Config, source: CameraSource, distance_kind: str) -> int:
@@ -65,6 +65,7 @@ def _run_camera(args: argparse.Namespace, config: Config, source: CameraSource, 
     vision = CameraVision(source, config.camera, config.perception.pipeline())
     pace = Event()
     with ExitStack() as stack:
+        activity = stack.enter_context(activity_recorder("hardware" if args.hardware else "dry_run"))
         serial = None
         if args.serial_port:
             wire = config.serial
@@ -89,7 +90,7 @@ def _run_camera(args: argparse.Namespace, config: Config, source: CameraSource, 
             provider = NoDistance()
 
         controller = PickupController(link, FilteredDistance(provider, config.distance), BeamAssociation(config.beam),
-                                      config.control, config.target)
+                                      config.control, config.target, activity)
         vision.start()
         stack.callback(vision.close)
         window = DebugWindow(f"Robot pickup - {detector_name}") if args.display else None

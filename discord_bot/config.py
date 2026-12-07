@@ -30,6 +30,13 @@ def seconds(name, default, *, allow_zero=False):
     return value
 
 
+def enabled(name):
+    value = os.getenv(name, "false").strip().lower()
+    if value not in ("true", "false", "1", "0"):
+        raise ConfigurationError(f"{name} must be true or false.")
+    return value in ("true", "1")
+
+
 def valid_node_id(value):
     if not isinstance(value, str) or not 0 < len(value) <= 768:
         return False
@@ -47,6 +54,11 @@ class MonitoringSettings:
     sensor_timeout: float = 40
     expected_nodes: frozenset[str] = frozenset()
     startup_grace: float = 40
+    vision_enabled: bool = False
+    vision_timeout: float = 30
+    activity_enabled: bool = False
+    activity_timeout: float = 60
+    activity_include_simulated: bool = False
 
     @classmethod
     def from_env(cls):
@@ -60,6 +72,11 @@ class MonitoringSettings:
             sensor_timeout=seconds("SENSOR_TIMEOUT_SECONDS", cls.sensor_timeout),
             expected_nodes=nodes,
             startup_grace=seconds("SENSOR_STARTUP_GRACE_SECONDS", cls.startup_grace, allow_zero=True),
+            vision_enabled=enabled("VISION_MONITORING_ENABLED"),
+            vision_timeout=seconds("VISION_TIMEOUT_SECONDS", cls.vision_timeout),
+            activity_enabled=enabled("ACTIVITY_MONITORING_ENABLED"),
+            activity_timeout=seconds("ACTIVITY_TIMEOUT_SECONDS", cls.activity_timeout),
+            activity_include_simulated=enabled("ACTIVITY_INCLUDE_SIMULATED"),
         )
 
 

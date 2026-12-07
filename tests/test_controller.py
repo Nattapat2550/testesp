@@ -22,7 +22,7 @@ def object_at(cx=0.0, object_id=1, label="red", half_width=10, confidence=None):
 
 
 class Rig:
-    def __init__(self, arduino=None, **settings):
+    def __init__(self, arduino=None, *, activity=None, **settings):
         self.now = 0.0
         self.arduino = MockArduino() if arduino is None else arduino
         self.range = TestRange()
@@ -30,7 +30,7 @@ class Rig:
             CommandLink(self.arduino, LinkSettings()),
             FilteredDistance(self.range, DistanceSettings(median_window=1)),
             BeamAssociation(BeamSettings(calibrated=True)),
-            ControllerSettings(**settings), TargetPolicy(labels=("red",)),
+            ControllerSettings(**settings), TargetPolicy(labels=("red",)), activity,
         )
 
     def arm_kinds(self):

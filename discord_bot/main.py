@@ -116,7 +116,10 @@ class RobotBot(discord.Client):
 
     async def status(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        monitoring = f"Polling: {self.monitor_health.polling}\nAlert delivery: {self.monitor_health.delivery}"
+        monitoring = (
+            f"Polling: {self.monitor_health.polling}\nAlert delivery: {self.monitor_health.delivery}\n"
+            f"Vision: {self.monitor_health.vision}\nActivity: {self.monitor_health.activity}"
+        )
 
         try:
             data = await self.firebase.get("/status/gateway")
