@@ -11,6 +11,7 @@
 #include "gateway_radio.h"
 #include "firebase_client.h"
 #include "gateway_camera.h"
+#include "gateway_auto.h"
 
 using namespace testesp;
 
@@ -113,6 +114,7 @@ static void pollCommands(time_t now) {
   if (deserializeJson(doc, text) || !doc.is<JsonObject>()) return;
   const char* key = nullptr;
   const char* action = "";
+  const char* source = "";
   int64_t commandTime = INT64_MAX;
   for (JsonPairConst pair : doc.as<JsonObjectConst>()) {
     if (!validKey(pair.key().c_str())) continue;
@@ -121,10 +123,16 @@ static void pollCommands(time_t now) {
     if (ts < commandTime) {
       key = pair.key().c_str();
       action = row["action"] | "";
+      source = row["source"] | "";
       commandTime = ts;
     }
   }
   if (!key) return;
+  if (gatewayAuto::ownsRobot() && strcmp(source, "cloud_vision") == 0) {
+    const String path = String(CommandPath) + "/" + key;
+    firebase.request("DELETE", path.c_str(), "");
+    return;
+  }
   const Action parsed = parseAction(action);
   strlcpy(pending.key, key, sizeof(pending.key));
   strlcpy(pending.action, action, sizeof(pending.action));
@@ -248,7 +256,8 @@ void loop() {
   const uint32_t now = millis();
   const time_t epoch = time(nullptr);
   if (connected && epoch >= 1700000000 && firebase.configured()) {
-    if (now - lastPoll >= PollMs) { lastPoll = now; pollCommands(epoch); }
+    gatewayAuto::ownsRobot();  // Keep track of auto pick even when the queue is empty.
+    if (now - lastPoll >= PollMs) { lastPoll = now; pollCommands(epoch); gatewayAuto::service(firebase); }
     if (millis() - lastPublish >= PublishMs) { lastPublish = millis(); publish(time(nullptr), lastPublish); }
   }
   delay(5);

@@ -7,14 +7,14 @@
 
 namespace testesp {
 
-enum Kind : uint8_t { RobotData = 1, Environment = 2, Command = 3, Ack = 4 };
+enum Kind : uint8_t { RobotData = 1, Environment = 2, Command = 3, Ack = 4, Target = 5 };
 enum Node : uint8_t { Robot = 1, Gateway = 2 };
-enum Flag : uint8_t { First = 1, Second = 2, Third = 4, Moving = 8 };
+enum Flag : uint8_t { First = 1, Second = 2, Third = 4, Moving = 8, WantFrame = 16, AutoActive = 32 };
 enum Result : uint8_t { Executed = 1, Expired = 2, Duplicate = 3, Unavailable = 4 };
 enum Action : uint8_t {
   Invalid, Stop, Forward, Backward, SlideLeft, SlideRight, FrontLeft, FrontRight, BackLeft,
   BackRight, SpinLeft, SpinRight, TurnFrontLeft, TurnFrontRight, TurnBackLeft, TurnBackRight,
-  BaseLeft, BaseRight, ArmUp, ArmDown, Open, Close, Capture
+  BaseLeft, BaseRight, ArmUp, ArmDown, Open, Close, Capture, AutoPick
 };
 
 inline const char* actionName(uint8_t action) {
@@ -22,13 +22,13 @@ inline const char* actionName(uint8_t action) {
     "", "stop", "forward", "backward", "slide_left", "slide_right", "slide_front_left",
     "slide_front_right", "slide_back_left", "slide_back_right", "spin_left", "spin_right",
     "turn_front_left", "turn_front_right", "turn_back_left", "turn_back_right", "base_left",
-    "base_right", "arm_up", "arm_down", "arm_open", "arm_close", "capture"
+    "base_right", "arm_up", "arm_down", "arm_open", "arm_close", "capture", "auto_pick"
   };
-  return action <= Capture ? names[action] : names[0];
+  return action <= AutoPick ? names[action] : names[0];
 }
 
 inline Action parseAction(const char* name) {
-  for (uint8_t action = Stop; action <= Capture; ++action) {
+  for (uint8_t action = Stop; action <= AutoPick; ++action) {
     if (std::strcmp(name, actionName(action)) == 0) return static_cast<Action>(action);
   }
   return Invalid;
@@ -117,7 +117,9 @@ inline bool decode(const uint8_t* bytes, size_t length, Node sender, Packet& pac
   bool valid = false;
   switch (value.kind) {
     case RobotData:
-      valid = sender == Robot && value.code == 0 && !(value.flags & ~(First | Second | Moving)) &&
+      // code carries the frame request number while WantFrame is set.
+      valid = sender == Robot && ((value.flags & WantFrame) ? value.code != 0 : value.code == 0) &&
+              !(value.flags & ~(First | Second | Moving | WantFrame | AutoActive)) &&
               ((value.flags & First) ? value.a > 0 && value.a <= 430 : value.a == 0) &&
               ((value.flags & Second) ? std::fabs(value.b) <= 90.1f && std::fabs(value.c) <= 180.1f : value.b == 0 && value.c == 0);
       break;
@@ -127,10 +129,15 @@ inline bool decode(const uint8_t* bytes, size_t length, Node sender, Packet& pac
               ((value.flags & Second) ? value.b >= 0 && value.b <= 4095 && std::floor(value.b) == value.b : value.b == 0) &&
               ((value.flags & Third) ? value.c == 0 || value.c == 1 : value.c == 0);
       break;
+    case Target:  // Eraser position for one frame request: seq = request number, a = cx, b = cy.
+      valid = sender == Gateway && value.target && value.code == 0 && value.c == 0 && !(value.flags & ~First) &&
+              ((value.flags & First) ? std::fabs(value.a) <= 1.001f && std::fabs(value.b) <= 1.001f
+                                     : value.a == 0 && value.b == 0);
+      break;
     case Command:
     case Ack:
       valid = value.target && value.flags == 0 && value.a == 0 && value.b == 0 && value.c == 0 &&
-              (value.kind == Command ? sender == Gateway && value.code >= Stop && value.code < Capture :
+              (value.kind == Command ? sender == Gateway && ((value.code >= Stop && value.code < Capture) || value.code == AutoPick) :
                                        sender == Robot && value.code >= Executed && value.code <= Unavailable);
       break;
   }

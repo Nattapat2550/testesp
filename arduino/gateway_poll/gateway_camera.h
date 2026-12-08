@@ -47,12 +47,13 @@ static bool receiveImage(uint64_t tag, String& json, time_t& capturedAt) {
 
 enum CaptureResult { ImageUnavailable, UploadUnconfirmed, Uploaded };
 
-static CaptureResult captureAndUpload(FirebaseClient& firebase, uint32_t boot) {
+static CaptureResult captureAndUpload(FirebaseClient& firebase, uint32_t boot, time_t* takenAt = nullptr) {
   const uint64_t id = (static_cast<uint64_t>(boot) << 32) | increment(nextCapture);
   String image;
   time_t capturedAt = 0;
   const bool valid = receiveImage(id, image, capturedAt);
   if (!valid) return ImageUnavailable;
+  if (takenAt) *takenAt = capturedAt;
   // One atomic update keeps img and ts from ever describing different frames.
   const bool uploaded = uploadValidatedImage(valid, [&]() {
     return firebase.request("PUT", "/camera/latest", image);

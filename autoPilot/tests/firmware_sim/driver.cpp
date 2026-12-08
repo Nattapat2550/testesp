@@ -147,6 +147,15 @@ static void worldTick(unsigned long) {
   }
 }
 
+// stands in for the ultrasonic FreeRTOS task: publish a reading every 100 ms
+static void feedUltrasonic() {
+  static unsigned long next = 0;
+  if (g_ms < next || !ultrasonicReadings) return;
+  next = g_ms + 100;
+  const float reading = g_simDistCm;
+  xQueueOverwrite(ultrasonicReadings, &reading);
+}
+
 static void run(unsigned long ms) {
   unsigned long end = g_ms + ms;
   while (g_ms < end) {
@@ -156,6 +165,7 @@ static void run(unsigned long ms) {
     worldAdvance();          // time spent inside loop() (HTTP) already integrated in hooks
     g_ms += 5;
     worldTick(5);
+    feedUltrasonic();
     traceWheels();
   }
 }

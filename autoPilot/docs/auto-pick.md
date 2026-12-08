@@ -14,6 +14,22 @@
 
 **ยกเลิกได้ตลอดเวลา** ด้วยการพูด "หยุด" กดปุ่ม STOP กด `x` ใน Serial หรือสั่งรถ/แขนเองด้วยคำสั่งอื่น หุ่นจะออกจากโหมดอัตโนมัติทันที
 
+## ใช้กับระบบ 2 บอร์ด (`sensor_node` + `gateway_poll` + ESP32-CAM)
+
+หุ่นไม่ต่อ Firebase เอง ภาพและตำแหน่งเป้าวิ่งผ่าน gateway:
+
+หุ่นหยุดแล้วขอภาพ (ESP-NOW) → gateway สั่ง ESP32-CAM ถ่ายและอัปโหลด → `vision_worker.py` ตรวจ → gateway อ่าน `/vision/result` แล้วส่งตำแหน่งกลับให้หุ่น
+
+- แฟลช **ทั้งสองบอร์ด** ใหม่ (`arduino/sensor_node` และ `arduino/gateway_poll`) เพราะใช้ไลบรารี `TestEspProtocol` ร่วมกัน ถ้าใช้ Arduino IDE ต้องคัดลอกโฟลเดอร์ไลบรารีเวอร์ชันใหม่ไปทับของเดิมใน sketchbook ก่อน
+- เปิด `python vision_worker.py` ไว้ และบัญชีของ gateway ต้องมีสิทธิ์อ่าน `/vision/result`
+- ระหว่างโหมดอัตโนมัติและอีก 15 วินาทีหลังจบ gateway จะลบคำสั่งขับที่ `vision_worker.py` ส่งเอง (`source: cloud_vision`)
+- สั่งได้จากปุ่ม/เสียงบน `docs/index.html`, เสียงบนหน้าเว็บของหุ่น, Serial `k` หรือ `/api/auto?do=start`
+- ถ้าขาดการเชื่อมต่อกับ gateway หุ่นจะยกเลิกและหยุด
+- โหมดนี้ไม่ใช้ UDP และไม่เขียน `/status/auto_pick` ดูสถานะได้จาก Serial หรือ `/api/auto`
+- เทสต์บนคอม: `autoPilot/tests/sensor_node_sim/run.sh`
+
+หัวข้อถัดจากนี้อธิบายสเก็ตช์รวม `main_wheel_servo_sensor_firebase` ส่วนขั้นตอนการคีบ การหลบสิ่งกีดขวาง และค่าที่ต้องจูนใช้เหมือนกันทั้งสองแบบ (แก้ใน `arduino/sensor_node/auto_pick.h`)
+
 ## ไฟล์ที่เพิ่ม (ไม่ได้แก้ไฟล์เดิม)
 
 | ไฟล์ | หน้าที่ |
