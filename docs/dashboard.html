@@ -871,20 +871,14 @@ async function tick() {
   if (busy) return;
   busy = true;
   try {
-    const [allLatest, status, ack, cam, det, ann] = await Promise.all([
-      dbGet("/telemetry/latest"), // ดึงทุกโหนดใต้ /telemetry/latest แทนการล็อกแค่ robot_main
+    const [robotLatest, status, ack, cam, det, ann] = await Promise.all([
+      dbGet("/telemetry/latest/" + encodeURIComponent(TELEMETRY_NODE_ID)),
       dbGet("/status/gateway"),
       dbGet("/commands/last_ack"),
       dbGet("/camera/latest"),
       dbGet("/vision/result"),
       dbGet("/vision/annotated")
     ]);
-
-    // รวมข้อมูลทุกโหนดที่มีใน Firebase โดยยังคงการ์ด robot_main ไว้เสมอ
-    latestCache = Object.assign(
-      { [TELEMETRY_NODE_ID]: {} },
-      (allLatest && typeof allLatest === "object") ? allLatest : {}
-    );
     latestCache = robotLatest && typeof robotLatest === "object"
       ? { [TELEMETRY_NODE_ID]: robotLatest }
       : { [TELEMETRY_NODE_ID]: {} };
