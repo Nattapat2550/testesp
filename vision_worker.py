@@ -33,15 +33,15 @@ AUTO_SEARCH_ENABLED = os.getenv("AUTO_SEARCH_ENABLED", "false").lower() == "true
 TELEMETRY_NODE_ID = os.getenv("TELEMETRY_NODE_ID", "robot_main")
 
 # เกณฑ์ระยะจาก Ultrasonic (หน่วย cm — ใช้เมื่อบอร์ดส่งค่าเข้ามาสดไม่เกิน 10 วินาที)
-US_PICK_MIN_CM = float(os.getenv("US_PICK_MIN_CM", "10.0"))
-US_PICK_MAX_CM = float(os.getenv("US_PICK_MAX_CM", "18.0"))
+US_PICK_MIN_CM = float(os.getenv("US_PICK_MIN_CM", "6.0"))    # ผ่อนจาก 10
+US_PICK_MAX_CM = float(os.getenv("US_PICK_MAX_CM", "25.0"))   # ผ่อนจาก 18
 
 # เกณฑ์สำรองจากขนาดกรอบภาพ (ใช้เมื่อไม่มีค่า Ultrasonic หรือเทสต์ผ่าน Mock Webcam)
-PICKUP_AREA_MIN = float(os.getenv("PICKUP_AREA_MIN", "0.045"))
-PICKUP_AREA_MAX = float(os.getenv("PICKUP_AREA_MAX", "0.22"))
+PICKUP_AREA_MIN = float(os.getenv("PICKUP_AREA_MIN", "0.03"))   # ผ่อนจาก 0.045
+PICKUP_AREA_MAX = float(os.getenv("PICKUP_AREA_MAX", "0.45"))   # ผ่อนจาก 0.22
 
 # เกณฑ์จัดแนวแกน X (-1.0 ซ้ายสุด ถึง +1.0 ขวาสุด)
-CX_CENTER_TOL = float(os.getenv("CX_CENTER_TOL", "0.14"))     # ตรงกลางพร้อมคีบ/เดินตรง
+CX_CENTER_TOL = float(os.getenv("CX_CENTER_TOL", "0.30"))     # ผ่อนจาก 0.14: เบี้ยวได้ +/-30% ก็คีบ
 CX_SLIDE_TOL = float(os.getenv("CX_SLIDE_TOL", "0.35"))       # เอียงปานกลาง -> สไลด์ข้าง/เฉียง
 CMD_COOLDOWN_SEC = float(os.getenv("CMD_COOLDOWN_SEC", "0.75"))
 
@@ -201,14 +201,17 @@ def plan_smart_actions(cx: float, area: float, dist_cm: float | None) -> tuple[s
     - แขนกล: arm_open, arm_down, arm_close, arm_up
     """
     # 1. ประเมินระยะห่าง (ใช้ Ultrasonic ก่อนถ้ามี, ไม่งั้นใช้พื้นที่กรอบภาพ area)
-    if dist_cm is not None:
-        too_close = dist_cm < US_PICK_MIN_CM
-        in_pickup_range = US_PICK_MIN_CM <= dist_cm <= US_PICK_MAX_CM
-        range_info = f"US={dist_cm:.1f}cm"
-    else:
-        too_close = area > PICKUP_AREA_MAX
-        in_pickup_range = PICKUP_AREA_MIN <= area <= PICKUP_AREA_MAX
-        range_info = f"area={area:.4f}"
+    # แบบผ่อนปรน: ผ่านเกณฑ์ "อย่างใดอย่างหนึ่ง" (Ultrasonic หรือขนาดกรอบ) ก็ถือว่าอยู่ในระยะคีบ
+    area_ok = PICKUP_AREA_MIN <= area <= PICKUP_AREA_MAX
+    us_ok = dist_cm is not None and US_PICK_MIN_CM <= dist_cm <= US_PICK_MAX_CM
+    in_pickup_range = area_ok or us_ok
+
+    # ถอยหลังเฉพาะตอนใกล้เกินจริงๆ ทั้งสองเกณฑ์ (ไม่มี Ultrasonic ก็ดูแค่ area)
+    area_too_close = area > PICKUP_AREA_MAX
+    us_too_close = dist_cm is not None and dist_cm < US_PICK_MIN_CM
+    too_close = (area_too_close and us_too_close) if dist_cm is not None else area_too_close
+
+    range_info = f"area={area:.4f}" + (f", US={dist_cm:.1f}cm" if dist_cm is not None else "")
 
     # 2. กรณีเข้าใกล้เกินไป -> ถอยหลังตรงเพื่อเปิดระยะให้แขนกลกางได้
     if too_close:
