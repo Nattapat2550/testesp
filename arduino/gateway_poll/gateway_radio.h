@@ -12,13 +12,14 @@ constexpr int LdrPin = 32;
 constexpr int SoundPin = 4;
 constexpr uint32_t RetryMs = 160;
 constexpr uint32_t RadioCommandTimeoutMs = 800;
+constexpr uint32_t PickupCommandTimeoutMs = 2250;
 constexpr uint32_t MaxDispatchAgeMs = 600;
 
 struct Snapshot {
   Packet robot, env;
   uint32_t robotAt = 0, envAt = 0;
 };
-struct Job { uint32_t seq; uint8_t action; };
+struct Job { Packet command; uint32_t robotBoot; };
 struct Outcome { uint32_t seq; Result result; };
 
 static QueueHandle_t receivedRobot, receivedAck, snapshots, jobs, outcomes;
@@ -102,8 +103,10 @@ static void task(void*) {
       Outcome outcome = {command.seq, Unavailable};
       const bool acked = xQueueReceive(receivedAck, &incoming, 0) == pdTRUE &&
                          incoming.seq == command.seq && incoming.boot == command.target;
-      if (acked || now - commandStarted >= RadioCommandTimeoutMs || snap.robot.boot != command.target) {
-        if (acked) outcome.result = static_cast<Result>(incoming.code);
+      const bool done = acked && incoming.code != Accepted;
+      const uint32_t timeout = command.session ? PickupCommandTimeoutMs : RadioCommandTimeoutMs;
+      if (done || now - commandStarted >= timeout || snap.robot.boot != command.target) {
+        if (done) outcome.result = static_cast<Result>(incoming.code);
         xQueueOverwrite(outcomes, &outcome);
         command.seq = 0;
       } else if (now - commandSent >= RetryMs) {
@@ -114,19 +117,18 @@ static void task(void*) {
     Job job;
     if (!command.seq && xQueueReceive(jobs, &job, 0) == pdTRUE) {
       if (available && robotFresh(snap, now) && now - snap.robotAt < MaxDispatchAgeMs &&
-          snap.robot.target == boot) {
-        command = Packet{};
+          snap.robot.target == boot && (!job.robotBoot || job.robotBoot == snap.robot.boot) &&
+          (!job.command.session || job.command.session == snap.robot.session)) {
+        command = job.command;
         command.kind = Command;
         command.node = Gateway;
-        command.code = job.action;
         command.boot = boot;
         command.target = snap.robot.boot;
-        command.seq = job.seq;
         command.stamp = snap.robot.stamp + PacketWindowMs;
         commandSent = commandStarted = now;
         radioSend(ROBOT_MAC, command);
       } else {
-        const Outcome outcome = {job.seq, Unavailable};
+        const Outcome outcome = {job.command.seq, Unavailable};
         xQueueOverwrite(outcomes, &outcome);
       }
     }
@@ -163,14 +165,16 @@ static Snapshot latest() {
   return value;
 }
 
-static Result dispatch(uint8_t action) {
+static Result dispatch(Packet command, uint32_t robotBoot = 0) {
   if (!available) return Unavailable;
-  const Job job = {increment(nextJob), action};
+  command.seq = increment(nextJob);
+  const Job job = {command, robotBoot};
   if (xQueueSend(jobs, &job, 0) != pdTRUE) return Unavailable;
   const uint32_t started = millis();
   Outcome result;
-  while (millis() - started < RadioCommandTimeoutMs + 250) {
-    if (xQueueReceive(outcomes, &result, pdMS_TO_TICKS(30)) == pdTRUE && result.seq == job.seq) return result.result;
+  const uint32_t timeout = command.session ? PickupCommandTimeoutMs : RadioCommandTimeoutMs;
+  while (millis() - started < timeout + 250) {
+    if (xQueueReceive(outcomes, &result, pdMS_TO_TICKS(30)) == pdTRUE && result.seq == command.seq) return result.result;
   }
   return Unavailable;
 }

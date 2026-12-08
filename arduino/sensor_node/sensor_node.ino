@@ -219,10 +219,9 @@ void disableAllServos() {
   for (int i = 0; i < NUM_SERVOS; i++) servoOff(i);
 }
 
-void setServoAngle(int i, int angle) {
+bool setServoAngle(int i, int angle) {
   const ServoCfg& s = SERVO[i];
   angle = constrain(angle, s.minAngle, s.maxAngle);
-  servoAngle[i] = angle;
 
   int pulseWidth = map(angle, s.minAngle, s.maxAngle, s.pulseAtMin, s.pulseAtMax);
 
@@ -232,13 +231,15 @@ void setServoAngle(int i, int angle) {
   );
 
   // Set servo PWM
-  pwm.setPWM(s.channel, 0, pulseCount);
+  if (pwm.setPWM(s.channel, 0, pulseCount) != 0) return false;
 
+  servoAngle[i] = angle;
   servoEnabled[i] = true;
   servoLastCommandMs[i] = millis();
 
   Serial.printf("%s (ch %d) -> %d degrees, Pulse: %d us, Count: %d\n",
                 s.name, s.channel, angle, pulseWidth, pulseCount);
+  return true;
 }
 
 void updateServoOutputs() {
@@ -262,6 +263,8 @@ const int MPU_SCL = 39;
 
 // ค่าล่าสุด (NAN = ยังไม่มี/อ่านไม่ได้)
 float distCm  = NAN;
+struct UltrasonicReading { float cm; uint32_t sampleAt; };
+static UltrasonicReading ultrasonic = {NAN, 0};
 float tempC   = NAN;
 int   ldrRaw  = -1;
 int   hwD0    = -1;
@@ -417,7 +420,8 @@ static void delayUntilNextSample(TickType_t started, TickType_t period) {
 static void ultrasonicTask(void*) {
   for (;;) {
     const TickType_t started = xTaskGetTickCount();
-    const float reading = readUltrasonic();
+    const float cm = readUltrasonic();
+    const UltrasonicReading reading = {cm, millis()};
     xQueueOverwrite(ultrasonicReadings, &reading);
     delayUntilNextSample(started, pdMS_TO_TICKS(FAST_SAMPLE_MS));
   }
@@ -444,7 +448,7 @@ static void mpuTask(void* argument) {
 }
 
 void updateSensors() {
-  if (ultrasonicReadings) xQueueReceive(ultrasonicReadings, &distCm, 0);
+  if (ultrasonicReadings && xQueueReceive(ultrasonicReadings, &ultrasonic, 0) == pdTRUE) distCm = ultrasonic.cm;
 
   MpuReading mpu;
   if (mpuReadings && xQueueReceive(mpuReadings, &mpu, 0) == pdTRUE) {
@@ -488,7 +492,7 @@ void sensorsInit() {
     if (echoPulses) vQueueDelete(echoPulses);
     echoPulses = nullptr;
     Serial.println("Ultrasonic Echo interrupt unavailable");
-  } else if (!startSensorTask(ultrasonicReadings, sizeof(float), ultrasonicTask, "ultrasonic", 3072, 3, nullptr)) {
+  } else if (!startSensorTask(ultrasonicReadings, sizeof(UltrasonicReading), ultrasonicTask, "ultrasonic", 3072, 3, nullptr)) {
     gpio_isr_handler_remove(static_cast<gpio_num_t>(PIN_ECHO));
     vQueueDelete(echoPulses);
     echoPulses = nullptr;
@@ -614,6 +618,9 @@ bool voiceDriving = false;
 bool remoteDriving = false;
 unsigned long voiceDriveUntil = 0;
 
+#include "robot_pickup.h"
+#include "robot_link.h"
+
 // คืนข้อความสรุปคำสั่งที่ทำ (ว่าง = ไม่พบ keyword)
 String voiceHandle(String text) {
   text.toLowerCase();
@@ -631,11 +638,15 @@ String voiceHandle(String text) {
   if (text.indexOf("หยุด") >= 0 || text.indexOf("เบรก") >= 0 ||
       text.indexOf("เบรค") >= 0 || text.indexOf("จอด") >= 0 ||
       text.indexOf("stop") >= 0 || text.indexOf("halt") >= 0 ||
-      text.indexOf("brake") >= 0) {
+      text.indexOf("brake") >= 0 || text.indexOf("cancel") >= 0 || text.indexOf("ยกเลิก") >= 0) {
+    pickup::manual();
     stopAll();
     remoteDriving = voiceDriving = false;
     Serial.println("เสียง: หยุด");
     return "หยุด";
+  }
+  if (text == "autopick" || text == "ไปคีบ" || text == "ไปหยิบ") {
+    return robotLink::requestPickup() ? "Auto Pick" : "";
   }
 
   const int n = sizeof(VOICE_KW) / sizeof(VOICE_KW[0]);
@@ -655,6 +666,7 @@ String voiceHandle(String text) {
     if (best < 0) { i++; continue; }
 
     const VoiceKw& kw = VOICE_KW[best];
+    pickup::manual();
     switch (kw.act) {
       case V_DRIVE:
         remoteDriving = false;
@@ -692,8 +704,6 @@ void voiceWatchdog() {
 }
 
 
-#include "robot_link.h"
-
 const char* AP_SSID = "ESP32-Servo-Setup";
 WebServer server(80);
 DNSServer dns;
@@ -715,12 +725,18 @@ String htmlEscape(const String& s) {
 }
 
 // ---------- API: รถ ----------
+static bool isDriveCommand(char key) {
+  return key && strchr("wasdqezcjlrtfguiopUIOPx ", key);
+}
+
 void handleDrive() {
   String c = server.arg("c");
-  if (c.length() != 1 || !runDriveCmd(c.charAt(0))) {
+  if (c.length() != 1 || !isDriveCommand(c.charAt(0))) {
     server.send(400, "text/plain", "คำสั่งไม่ถูกต้อง");
     return;
   }
+  pickup::manual();
+  runDriveCmd(c.charAt(0));
   webDriving = true;
   remoteDriving = false;
   voiceDriving = false;   // ปุ่มบนเว็บยกเลิกการวิ่งจากเสียง
@@ -729,7 +745,7 @@ void handleDrive() {
 }
 
 void handleSpeed() {
-  if (server.hasArg("v")) setSpeed(server.arg("v").toInt());
+  if (server.hasArg("v")) { pickup::manual(); setSpeed(server.arg("v").toInt()); }
   server.send(200, "text/plain", String(speedVal));
 }
 
@@ -741,10 +757,12 @@ void handleServo() {
   int angle = server.arg("angle").toInt();
 
   if (server.arg("ch") == "all") {
+    pickup::manual();
     for (int i = 0; i < NUM_SERVOS; i++) setServoAngle(i, angle);
   } else {
     int ch = server.arg("ch").toInt();
     if (ch < 0 || ch >= NUM_SERVOS) { server.send(400, "text/plain", "ch ไม่ถูกต้อง"); return; }
+    pickup::manual();
     setServoAngle(ch, angle);
   }
   server.send(200, "text/plain", "OK");
@@ -880,6 +898,7 @@ void handleNotFound() {
 void handleSerial() {
   if (!Serial.available()) return;
   char cmd = Serial.read();
+  if (isDriveCommand(cmd) || (cmd && strchr("123456789+-", cmd))) pickup::manual();
 
   if (cmd >= '1' && cmd <= '9') {
     setSpeed(map(cmd - '0', 1, 9, MIN_SPEED, 255));
@@ -953,6 +972,7 @@ void setup() {
 }
 
 void loop() {
+  robotLink::guardPickup();
   wifiConnected = WiFi.status() == WL_CONNECTED;
   dns.processNextRequest();
   server.handleClient();

@@ -1,0 +1,29 @@
+{
+  "beam": {
+    "calibrated": false,
+    "center_x": 0.0,
+    "center_y": 0.55,
+    "half_width": 0.12,
+    "half_height": 0.20,
+    "max_skew_s": 0.35
+  },
+  "target": {
+    "labels": ["black-eraser", "wrapped eraser"],
+    "min_confidence": 0.5
+  },
+  "firebase_pickup": {
+    "pickup_cm": 12.0,
+    "pickup_floor_cm": 9.0,
+    "alignment_tolerance": 0.10,
+    "arm_down_angle": -60,
+    "arm_up_angle": 30,
+    "pulse_ms": 150,
+    "settle_s": 0.35,
+    "capture_timeout_s": 24.0,
+    "operation_timeout_s": 8.0,
+    "observation_age_s": 9.0,
+    "session_timeout_s": 150.0,
+    "search_frames": 3,
+    "max_moves": 16
+  }
+}

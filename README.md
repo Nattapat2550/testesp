@@ -186,6 +186,8 @@ Set these variables in the worker's process environment or in the deployment ser
 - `FIREBASE_DB_URL` is the HTTPS Realtime Database root URL.
 - `FIREBASE_EMAIL` and `FIREBASE_PASSWORD` are the credentials for a dedicated Firebase Auth account with read access to `/camera/latest` and write access to `/vision/result` and `/vision/annotated`.
 
+For autonomous pickup on the three-board robot, configure the calibrated camera and sonar settings and start the same worker with `python vision_worker.py --auto-pick-config config/firebase-pickup.json`. Use **Auto Pick** on the dashboard or say `Auto Pick` or `ไปคีบ` on the sensor node's control page. The [three-board pickup guide](docs/three-board-integration.md#autonomous-pickup) covers Firebase access, calibration, stopping and firmware versions.
+
 Rotate the password for any account previously configured in the committed `worker_config.json` and use the new password in the worker's environment.
 
 ## Activity notifications

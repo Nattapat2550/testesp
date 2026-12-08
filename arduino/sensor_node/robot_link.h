@@ -5,8 +5,8 @@
 namespace robotLink {
 using namespace testesp;
 
-static QueueHandle_t incomingEnv, incomingCommands, outgoingTelemetry, outgoingAcks;
-static uint32_t boot, seq, lastSent;
+static QueueHandle_t incomingEnv, incomingCommands, incomingStop, outgoingTelemetry, outgoingAcks;
+static uint32_t boot, seq, lastSent, lastGateway;
 static bool available;
 static CommandWindow window;
 
@@ -15,7 +15,10 @@ static void receiveFrom(const uint8_t* mac, const uint8_t* bytes, int length) {
   if (memcmp(mac, GATEWAY_MAC, sizeof(GATEWAY_MAC)) != 0 ||
       !decode(bytes, length, Gateway, packet) || packet.target != boot) return;
   if (packet.kind == Environment) xQueueOverwrite(incomingEnv, &packet);
-  if (packet.kind == Command) xQueueSend(incomingCommands, &packet, 0);
+  if (packet.kind == Command) {
+    if (!packet.session && packet.code == Stop) xQueueOverwrite(incomingStop, &packet);
+    else xQueueSend(incomingCommands, &packet, 0);
+  }
 }
 
 #if ESP_IDF_VERSION_MAJOR >= 5
@@ -41,9 +44,10 @@ static void begin() {
   Serial.printf("Robot STA MAC: %s; channel: %d\n", WiFi.macAddress().c_str(), WiFi.channel());
   incomingEnv = xQueueCreate(1, sizeof(Packet));
   incomingCommands = xQueueCreate(6, sizeof(Packet));
+  incomingStop = xQueueCreate(1, sizeof(Packet));
   outgoingTelemetry = xQueueCreate(1, sizeof(Packet));
   outgoingAcks = xQueueCreate(6, sizeof(Packet));
-  if (incomingEnv && incomingCommands && outgoingTelemetry && outgoingAcks &&
+  if (incomingEnv && incomingCommands && incomingStop && outgoingTelemetry && outgoingAcks &&
       radioStart(GATEWAY_MAC, ESPNOW_PMK, ESPNOW_LMK, receive)) {
     available = xTaskCreate(sendTask, "robot-radio", 4096, nullptr, 1, nullptr) == pdPASS;
     if (!available) esp_now_deinit();
@@ -51,7 +55,14 @@ static void begin() {
   if (!available) Serial.println("Robot radio unavailable; local controls remain available");
 }
 
-static Result execute(uint8_t action) {
+static bool requestPickup() {
+  const uint32_t now = millis();
+  return pickup::start(window.online(now), now) == Executed;
+}
+
+static Result executeManual(uint8_t action) {
+  if (action == AutoPick) return requestPickup() ? Executed : Unavailable;
+  pickup::manual();
   if (action == Stop) {
     stopAll();
     remoteDriving = webDriving = voiceDriving = false;
@@ -74,11 +85,30 @@ static Result execute(uint8_t action) {
   return Executed;
 }
 
+static void acknowledge(const Packet& packet, Result result, uint32_t now) {
+  Packet ack;
+  ack.kind = Ack;
+  ack.node = Robot;
+  ack.boot = boot;
+  ack.target = packet.boot;
+  ack.seq = packet.seq;
+  ack.code = result;
+  ack.stamp = now;
+  xQueueSend(outgoingAcks, &ack, 0);
+}
+
+static void guardPickup() {
+  const uint32_t now = millis();
+  pickup::service(now, window.online(now));
+}
+
 static void service() {
   const uint32_t now = millis();
   Packet packet;
   if (available && xQueueReceive(incomingEnv, &packet, 0) == pdTRUE &&
       window.heartbeat(packet, boot, now)) {
+    if (lastGateway && lastGateway != packet.boot) pickup::cancel();
+    lastGateway = packet.boot;
     tempC = packet.flags & First ? packet.a : NAN;
     ldrRaw = packet.flags & Second ? static_cast<int>(packet.b) : -1;
     hwD0 = packet.flags & Third ? static_cast<int>(packet.c) : -1;
@@ -95,22 +125,24 @@ static void service() {
   if (!voiceDriving) remoteDriving = false;
   if (!available) return;
 
+  pickup::service(now, window.online(now));
+  if (pickup::completed.seq) {
+    const Packet& finished = pickup::completed;
+    if (window.check(finished, boot, now) == Accepted) {
+      window.remember(finished.seq, pickup::completion);
+      acknowledge(finished, pickup::completion, now);
+    }
+    pickup::completed.seq = 0;
+  }
+
   // Bound control-loop work and give the existing local watchdogs a turn each iteration.
-  if (xQueueReceive(incomingCommands, &packet, 0) == pdTRUE) {
+  if (xQueueReceive(incomingStop, &packet, 0) == pdTRUE || xQueueReceive(incomingCommands, &packet, 0) == pdTRUE) {
     Result result = window.check(packet, boot, now);
     if (result == 0) {
-      result = execute(packet.code);
+      result = packet.session ? pickup::execute(packet, now) : executeManual(packet.code);
       window.remember(packet.seq, result);
     }
-    Packet ack;
-    ack.kind = Ack;
-    ack.node = Robot;
-    ack.boot = boot;
-    ack.target = packet.boot;
-    ack.seq = packet.seq;
-    ack.code = result;
-    ack.stamp = now;
-    xQueueSend(outgoingAcks, &ack, 0);
+    acknowledge(packet, result, now);
   }
 
   if (now - lastSent >= SendPeriodMs) {
@@ -122,7 +154,12 @@ static void service() {
     telemetry.target = window.connectedGateway(now);
     telemetry.seq = increment(seq);
     telemetry.stamp = now;
-    if (isfinite(distCm)) { telemetry.flags |= First; telemetry.a = distCm; }
+    telemetry.session = pickup::session();
+    if (now - ultrasonic.sampleAt <= SonarFreshMs && isfinite(distCm)) {
+      telemetry.flags |= First;
+      telemetry.a = distCm;
+      telemetry.sampleAt = ultrasonic.sampleAt;
+    }
     if (mpuOk && isfinite(mpuPitch) && isfinite(mpuRoll)) {
       telemetry.flags |= Second;
       telemetry.b = mpuPitch;

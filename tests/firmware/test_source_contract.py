@@ -18,7 +18,8 @@ def section(source, start, end):
 class ExistingContractTests(unittest.TestCase):
     def test_calibration_and_local_watchdogs_match_fallback(self):
         sections = [
-            ("const int PWM_FREQ", "const int PIN_TRIG"),
+            ("const int PWM_FREQ", "void disableAllServos()"),
+            ("void updateServoOutputs()", "const int PIN_TRIG"),
             ("void voiceWatchdog()", "\n\n\n"),
             ("bool mpuInit()", "float readUltrasonic()"),
             ("enum class EchoPhase", "bool mpuInit()"),
@@ -36,6 +37,9 @@ class ExistingContractTests(unittest.TestCase):
         loop = NODE.split("void loop()", 1)[1]
         self.assertLess(loop.index("carWatchdog()"), loop.index("robotLink::service()"))
         self.assertLess(loop.index("voiceWatchdog()"), loop.index("robotLink::service()"))
+        for source in (NODE, BASELINE):
+            self.assertIn("angle = constrain(angle, s.minAngle, s.maxAngle);", source)
+            self.assertIn("map(angle, s.minAngle, s.maxAngle, s.pulseAtMin, s.pulseAtMax)", source)
 
     def test_combined_payload_fields_and_missing_analog(self):
         payload = section(GATEWAY, "static String buildTelemetry", "static String buildStatus")

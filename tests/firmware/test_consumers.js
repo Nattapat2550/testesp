@@ -39,6 +39,23 @@ async function main() {
   assert(contents(registry.ack).includes("rejected"));
   assert(contents(registry.ack).includes("camera upload not confirmed"));
 
+  const writes = [];
+  const controls = vm.createContext({
+    $: lookup, AUTO: { on: false }, showErr: error => { throw error; },
+    dbPost: async (...args) => { writes.push(args); },
+    crypto: { getRandomValues: data => data.fill(15) },
+  });
+  vm.runInContext(fragment(dashboard, "async function sendPickupControl", "async function camChanged"), controls);
+  await registry.pickupBtn.onclick();
+  await registry.pickupStop.onclick();
+  assert.equal(writes[0][0], "/commands/pending");
+  assert.equal(writes[0][1].action, "auto_pick");
+  assert.match(writes[1][0], /^\/commands\/pending\/--[0-9a-f]{24}$/);
+  assert.equal(writes[1][1].action, "stop");
+  assert.equal(writes[1][2], "PUT");
+  controls.renderPickup({ state: "COMPLETE", reason: "Object hold is unverified." });
+  assert.match(registry.pickupMeta.textContent, /unverified/);
+
   const body = { dist: null, temp: null, ldr: { raw: null, pct: null },
                  hw: { a0: null, pct: null, d0: null }, mpu: { ok: false } };
   const local = vm.createContext({

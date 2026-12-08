@@ -30,6 +30,9 @@ class ActivityRecorder:
     def __init__(self, emit, mode: str):
         self._emit = emit
         self._mode = mode
+        self.new_attempt()
+
+    def new_attempt(self) -> None:
         self._attempt = uuid4().hex
         self._sequence = 0
 

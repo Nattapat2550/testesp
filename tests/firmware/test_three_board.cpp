@@ -83,6 +83,19 @@ static void packetsAndReplay() {
   window.remember(command.seq, Executed);
   // An ACK lost on the air must not execute another relative servo step.
   assert(window.check(command, robot.boot, 3900) == Executed);
+  Packet automatic = command;
+  automatic.code = Forward;
+  automatic.session = 7;
+  automatic.step = 1;
+  automatic.sampleAt = 2900;
+  automatic.a = 150;
+  automatic.b = 12;
+  automatic.c = 30;
+  assert(transfer(automatic, Gateway).sampleAt == 2900);
+  window.remember(automatic.seq, Accepted);
+  assert(window.check(automatic, robot.boot, 3900) == Accepted);
+  window.remember(automatic.seq, Completed);
+  assert(window.check(automatic, robot.boot, 4300) == Completed);
   Packet ack;
   ack.kind = Ack;
   ack.node = Robot;
@@ -113,7 +126,7 @@ static void packetsAndReplay() {
   assert(deadlineValid(UINT32_MAX - 20, 40) && !deadlineValid(40, 40));
   assert(newer(1, UINT32_MAX) && !newer(UINT32_MAX, 1));
   assert(driveKey(parseAction("turn_back_right")) == 'g' && parseAction("capture") == Capture);
-  for (uint8_t action = Stop; action <= Capture; ++action) assert(parseAction(actionName(action)) == action);
+  for (uint8_t action = Stop; action <= PickupFinish; ++action) assert(parseAction(actionName(action)) == action);
 }
 
 static std::string base64(const std::vector<uint8_t>& bytes) {

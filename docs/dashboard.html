@@ -389,9 +389,12 @@
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button id="snapBtn" class="acc-btn">ถ่ายภาพ (Capture Snapshot)</button>
           <button id="autoBtn" class="acc-btn">▶ ถ่ายต่อเนื่อง + Detect</button>
+          <button id="pickupBtn" class="acc-btn">Auto Pick</button>
+          <button id="pickupStop" class="acc-btn">หยุด (Stop)</button>
         </div>
       </div>
       <div id="detMeta" style="font-size:13px; margin-top:8px; font-family:var(--font-mono); color:var(--mut);">Detection: -</div>
+      <div id="pickupMeta" role="status"></div>
       <div class="cam-wrap">
         <div id="camEmpty" class="cam-empty">ยังไม่มีภาพถ่าย กดปุ่ม "ถ่ายภาพ" ด้านบนเพื่อสั่งกล้อง</div>
         <img id="camImg" alt="ESP32-CAM Snapshot" hidden>
@@ -492,12 +495,12 @@ async function dbGet(path, extra) {
   }
 }
 
-async function dbPost(path, body) {
+async function dbPost(path, body, method = "POST") {
   const base = getDatabaseBaseUrl();
   for (let attempt = 0; attempt < 2; attempt++) {
     await ensureToken();
     const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken),
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (r.status === 401 && attempt === 0) { idToken = ""; continue; }
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
@@ -549,6 +552,36 @@ $("snapBtn").onclick = async () => {
 const AUTO = { on: false, gapMs: 0, timeoutMs: 4000, pollMs: 250 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+async function sendPickupControl(action) {
+  if (AUTO.on) $("autoBtn").onclick();
+  const command = { action, source: "dashboard", ts: Math.floor(Date.now() / 1000) };
+  const button = $(action === "stop" ? "pickupStop" : "pickupBtn");
+  button.disabled = true;
+  try {
+    if (action === "stop") {
+      const key = "--" + Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, "0")).join("");
+      await dbPost("/commands/pending/" + key, command, "PUT");
+    } else {
+      await dbPost("/commands/pending", command);
+    }
+    $("pickupMeta").textContent = action === "stop" ? "Stop requested" : "Auto Pick requested";
+  } catch (error) {
+    $("pickupMeta").textContent = "Command delivery unconfirmed";
+    showErr(error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+$("pickupBtn").onclick = () => sendPickupControl("auto_pick");
+$("pickupStop").onclick = () => sendPickupControl("stop");
+
+function renderPickup(status) {
+  if (status && typeof status.state === "string") {
+    $("pickupMeta").textContent = status.reason ? status.state + " · " + status.reason : status.state;
+  }
+}
+
 // เช็กว่าภาพใหม่มาหรือยัง แบบเบา ๆ: ขอแค่ ts (ไม่โหลดภาพ) ถ้า ts เปลี่ยนค่อยโหลดภาพเต็ม
 async function camChanged(beforeTs, beforeKey) {
   const ts = await dbGet("/camera/latest/ts");
@@ -557,7 +590,7 @@ async function camChanged(beforeTs, beforeKey) {
   camChanged.n = (camChanged.n || 0) + 1;
   if (camChanged.n % 4 === 0) {
     const cam = await dbGet("/camera/latest");
-    return camKey(cam) !== beforeKey;
+    return (cam && cam.capture_id || camKey(cam)) !== beforeKey;
   }
   return false;
 }
@@ -587,7 +620,7 @@ async function autoLoop() {
       }
       const fps = frames / ((Date.now() - t0) / 1000);
       const rtt = frames ? Math.round(sumRtt / frames) : 0;
-      $("autoBtn").textContent = "■ หยุด (" + frames + " ภาพ, " + fps.toFixed(2) + " fps, สั่ง→ได้ภาพ ~" + rtt + " ms)";
+      if (AUTO.on) $("autoBtn").textContent = "■ หยุด (" + frames + " ภาพ, " + fps.toFixed(2) + " fps, สั่ง→ได้ภาพ ~" + rtt + " ms)";
       if (AUTO.gapMs) await sleep(AUTO.gapMs);
     } catch (e) {
       showErr(e);
@@ -610,15 +643,16 @@ function renderCamera(cam, ann) {
   const key = camKey(cam);
   const imgEl = $("camImg");
   // ถ้ามีภาพที่ model วาดกรอบแล้ว และเป็นของภาพล่าสุด -> โชว์ภาพมีกรอบแทน
-  const annOk = ann && ann.img && ann.src_key === key;
-  const showKey = key + (annOk ? ":ann" : "");
+  const annOk = ann && ann.img && (cam.capture_id ? ann.capture_id === cam.capture_id : ann.src_key === key);
+  const imageId = cam.capture_id || key;
+  const showKey = imageId + (annOk ? ":ann" : "");
   if (showKey !== imgEl.dataset.key) {
     imgEl.dataset.key = showKey;
     imgEl.src = "data:image/jpeg;base64," + (annOk ? ann.img : cam.img);
     imgEl.hidden = false;
     $("camEmpty").hidden = true;
   }
-  lastCamKey = key;
+  lastCamKey = imageId;
   if (cam.ts) {
     const a = ageInfo(cam.ts, 15, 60);
     $("camMeta").textContent = "อัปเดตภาพล่าสุด: " + a.text + (annOk ? "  [มีกรอบ detect]" : "");
@@ -698,7 +732,7 @@ function renderStatus(st) {
 function renderAck(ack) {
   const box = $("ack"); box.textContent = "";
   if (!ack) { addRow(box, "สถานะ", "ยังไม่มีประวัติคำสั่ง"); return; }
-  const cls = ack.status === "executed" ? "ok" : (ack.status === "rejected" ? "bad" : "warn");
+  const cls = ["executed", "completed"].includes(ack.status) ? "ok" : (ack.status === "rejected" ? "bad" : "warn");
   addRow(box, "คำสั่ง (Action)", ack.action || "-");
   addRow(box, "ผลลัพธ์ (Status)", ack.status || "-", cls);
   if (ack.reason) addRow(box, "สาเหตุ (Reason)", ack.reason);
@@ -831,19 +865,21 @@ async function tick() {
   if (busy) return;
   busy = true;
   try {
-    const [robotLatest, status, ack, cam, det, ann] = await Promise.all([
+    const [robotLatest, status, ack, cam, det, ann, pickup] = await Promise.all([
       dbGet("/telemetry/latest/" + encodeURIComponent(TELEMETRY_NODE_ID)),
       dbGet("/status/gateway"),
       dbGet("/commands/last_ack"),
       dbGet("/camera/latest"),
       dbGet("/vision/result"),
-      dbGet("/vision/annotated")
+      dbGet("/vision/annotated"),
+      dbGet("/pickup/status").catch(() => null)
     ]);
     latestCache = robotLatest && typeof robotLatest === "object"
       ? { [TELEMETRY_NODE_ID]: robotLatest }
       : {};
     renderStatus(status);
     renderAck(ack);
+    renderPickup(pickup);
     renderCamera(cam, ann);
     renderDetection(det);
     renderNodes(latestCache);

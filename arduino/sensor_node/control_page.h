@@ -52,7 +52,7 @@ a{color:#7ab}
 
 <div class="card">
   <h2>สั่งด้วยเสียง</h2>
-  <div class="sub">เดินกลาง · ถอยกลาง · สไลด์ซ้าย/ขวา/หน้าซ้าย/หน้าขวา/หลังซ้าย/หลังขวา · หยุด<br>ฐานซ้าย/ฐานขวา · ขึ้น/ลง · เปิด/ปิด</div>
+  <div class="sub">เดินกลาง · ถอยกลาง · สไลด์ซ้าย/ขวา/หน้าซ้าย/หน้าขวา/หลังซ้าย/หลังขวา · หยุด<br>ฐานซ้าย/ฐานขวา · ขึ้น/ลง · เปิด/ปิด · ไปคีบ (Auto Pick) · ยกเลิก</div>
   <select id="vlang" style="font-size:15px;padding:9px;border-radius:8px;border:1px solid #444;background:#000;color:#fff">
     <option value="th-TH">ภาษาไทย (th-TH)</option>
     <option value="en-US">English (en-US)</option>

@@ -5,6 +5,7 @@ from pathlib import Path
 
 from robot_pickup.communication.commands import CommandKind, LinkSettings
 from robot_pickup.control.controller import ControllerSettings, TargetPolicy
+from robot_pickup.control.firebase_pickup import FirebasePickupSettings
 from robot_pickup.perception.camera import CameraSettings
 from robot_pickup.perception.detector import DEFAULT_COLORS, ColorClass, HSVDetector, HSVRange, YOLODetector
 from robot_pickup.perception.tracking import CentroidTracker, VisionPipeline
@@ -74,6 +75,7 @@ class Config:
     link: LinkSettings = field(default_factory=LinkSettings)
     serial: SerialSettings = field(default_factory=SerialSettings)
     runtime: RuntimeSettings = field(default_factory=RuntimeSettings)
+    firebase_pickup: FirebasePickupSettings = field(default_factory=FirebasePickupSettings)
 
     def __post_init__(self) -> None:
         if not self.distance.min_cm <= self.control.pickup_floor_cm < self.control.pickup_cm <= self.distance.max_cm:
@@ -153,4 +155,5 @@ def load_config(path: Path | None) -> Config:
         beam=BeamSettings(**data.get("beam", {})), control=ControllerSettings(**control),
         link=LinkSettings(**data.get("link", {})), serial=SerialSettings(**data.get("serial", {})),
         runtime=RuntimeSettings(**data.get("runtime", {})),
+        firebase_pickup=FirebasePickupSettings(**data.get("firebase_pickup", {})),
     )
