@@ -1,6 +1,8 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <Preferences.h>
+#include <esp_timer.h>
+#include <sys/time.h>
 #include <time.h>
 
 #if __has_include("secrets.h")
@@ -12,14 +14,18 @@
 #include "firebase_client.h"
 #include "gateway_camera.h"
 #include "gateway_auto.h"
+#include "gateway_history.h"
 
 using namespace testesp;
 
 static FirebaseClient firebase;
 static Preferences journal;
-static bool journalReady, wifiWasConnected;
-static uint32_t lastPoll, lastPublish, lastLog, combinedSeq;
-static bool publishStatus;
+static bool journalReady, wifiWasConnected, cloudConfigured;
+static uint32_t combinedSeq;
+static uint64_t historySession, chipId;
+static gatewayHistory::History history;
+static gatewayHistory::Clock sampleClock;
+static portMUX_TYPE historyLock = portMUX_INITIALIZER_UNLOCKED;
 
 constexpr char CommandPath[] = "/commands/pending";
 constexpr char AckPath[] = "/commands/last_ack";
@@ -27,8 +33,9 @@ constexpr char LatestPath[] = "/telemetry/latest/robot_main";
 constexpr char HistoryPath[] = "/telemetry/logs/robot_main";
 constexpr char StatusPath[] = "/status/gateway";
 constexpr uint32_t PollMs = 350;
-constexpr uint32_t PublishMs = 4000;
-constexpr uint32_t LogMs = 30000;
+constexpr uint32_t LiveStepMs = gatewayHistory::PublishMs / 2;
+constexpr uint32_t ReplayMs = 1000;
+constexpr uint32_t ReplayBackoffMs = 4000;
 constexpr int64_t CommandAgeSeconds = 10;
 
 enum ReceiptState : uint8_t { Claimed, Applied, InvalidAction, TooOld, RobotUnconfirmed, CameraInvalid, ImageUploadUnconfirmed };
@@ -168,15 +175,14 @@ static void putSensor(JsonDocument& doc, const char* field, bool present, float 
   if (present) doc[field] = roundf(value * 10.0f) / 10.0f;
 }
 
-static String buildTelemetry(const gatewayRadio::Snapshot& snapshot, time_t epoch, uint32_t now) {
+static String buildTelemetry(const gatewayHistory::Sample& sample, int64_t unixMs) {
   JsonDocument doc;
-  const Packet& robot = snapshot.robot;
-  const Packet& env = snapshot.env;
-  const bool robotOnline = gatewayRadio::robotFresh(snapshot, now);
-  const bool available = env.boot && fresh(now, snapshot.envAt);
+  const Packet& robot = sample.robot;
+  const Packet& env = sample.environment;
+  const bool robotOnline = robot.boot != 0;
   doc["node_id"] = "robot_main";
-  doc["ts"] = static_cast<int64_t>(epoch);
-  doc["seq"] = increment(combinedSeq);
+  doc["ts"] = unixMs / 1000;
+  doc["seq"] = sample.sequence;
   doc["robot_link_ok"] = robotOnline;
   if (robotOnline) {
     doc["robot_source_id"] = "node_chassis";
@@ -186,7 +192,7 @@ static String buildTelemetry(const gatewayRadio::Snapshot& snapshot, time_t epoc
     putSensor(doc, "pitch_deg", robot.flags & Second, robot.b);
     putSensor(doc, "roll_deg", robot.flags & Second, robot.c);
   }
-  if (available) {
+  if (env.boot) {
     doc["environment_source_id"] = "gateway";
     doc["environment_seq"] = env.seq;
     putSensor(doc, "temp_c", env.flags & First, env.a);
@@ -210,7 +216,12 @@ static String buildStatus(const gatewayRadio::Snapshot& snap, time_t epoch, uint
   doc["obstacle"] = robotOnline && (snap.robot.flags & First) && snap.robot.a < 20.0f;
   doc["robot_link_ok"] = robotOnline;
   doc["robot_moving"] = robotOnline && (snap.robot.flags & Moving);
-  doc["buffered_items"] = pending.key[0] ? 1 : 0;
+  portENTER_CRITICAL(&historyLock);
+  const auto counts = history.counts();
+  portEXIT_CRITICAL(&historyLock);
+  doc["buffered_items"] = counts.buffered;
+  doc["replayed_samples"] = counts.replayed;
+  doc["dropped_samples"] = counts.dropped;
   JsonObject metrics = doc["metrics"].to<JsonObject>();
   metrics["http_ok_count"] = firebase.okCount;
   metrics["http_fail_count"] = firebase.failCount;
@@ -222,17 +233,105 @@ static String buildStatus(const gatewayRadio::Snapshot& snap, time_t epoch, uint
   return body;
 }
 
-static void publish(time_t epoch, uint32_t now) {
+static int64_t wallTimeMs() {
+  timeval wall = {};
+  gettimeofday(&wall, nullptr);
+  return static_cast<int64_t>(wall.tv_sec) * 1000 + wall.tv_usec / 1000;
+}
+
+static gatewayHistory::Sample captureTelemetry() {
   const auto snap = gatewayRadio::latest();
-  if (publishStatus) {
-    firebase.request("PUT", StatusPath, buildStatus(snap, epoch, now));
-  } else {
-    const String body = buildTelemetry(snap, epoch, now);
-    if (firebase.request("PUT", LatestPath, body) && now - lastLog >= LogMs) {
-      if (firebase.request("POST", HistoryPath, body)) lastLog = now;
+  // Snapshot first so a radio update from the other core cannot postdate the sample.
+  const uint64_t capturedMs = esp_timer_get_time() / 1000;
+  auto sample = gatewayHistory::capture(snap.robot, snap.robotAt, snap.env, snap.envAt, capturedMs, wallTimeMs());
+  portENTER_CRITICAL(&historyLock);
+  sample.sequence = increment(combinedSeq);
+  portEXIT_CRITICAL(&historyLock);
+  return sample;
+}
+
+static void collectHistory(bool connected) {
+  static gatewayHistory::Cadence cadence;
+  const uint64_t now = esp_timer_get_time() / 1000;
+  const int64_t wall = wallTimeMs();
+  portENTER_CRITICAL(&historyLock);
+  sampleClock.observe(now, wall);
+  portEXIT_CRITICAL(&historyLock);
+  if (!cadence.historyDue(now)) return;
+  const auto sample = captureTelemetry();
+  portENTER_CRITICAL(&historyLock);
+  const bool saved = history.push(sample, !connected || !sample.unixMs || !cloudConfigured);
+  const auto counts = history.counts();
+  portEXIT_CRITICAL(&historyLock);
+  Serial.printf("Telemetry %s seq=%lu buffered=%u dropped=%lu robot_seq=%lu environment_seq=%lu\n",
+                saved ? "buffered" : "dropped (buffer full)", static_cast<unsigned long>(sample.sequence),
+                static_cast<unsigned>(counts.buffered), static_cast<unsigned long>(counts.dropped),
+                static_cast<unsigned long>(sample.robot.seq), static_cast<unsigned long>(sample.environment.seq));
+}
+
+static uint32_t uploadHistory() {
+  gatewayHistory::Sample sample;
+  portENTER_CRITICAL(&historyLock);
+  const int64_t unixMs = history.peek(sample) ? sampleClock.timestamp(sample) : 0;
+  portEXIT_CRITICAL(&historyLock);
+  if (!unixMs) return ReplayMs;
+  char key[gatewayHistory::KeySize];
+  gatewayHistory::keyFor(key, unixMs, chipId, historySession, sample.capturedMs);
+  const String path = String(HistoryPath) + "/" + key;
+  const bool uploaded = firebase.request("PUT", path.c_str(), buildTelemetry(sample, unixMs));
+  portENTER_CRITICAL(&historyLock);
+  const bool replayed = history.finish(uploaded);
+  const auto counts = history.counts();
+  portEXIT_CRITICAL(&historyLock);
+  Serial.printf("Telemetry %s seq=%lu ts=%lld buffered=%u replayed=%lu dropped=%lu\n",
+                uploaded ? (replayed ? "replayed" : "uploaded") : "retained (upload failed)",
+                static_cast<unsigned long>(sample.sequence), static_cast<long long>(unixMs / 1000),
+                static_cast<unsigned>(counts.buffered), static_cast<unsigned long>(counts.replayed),
+                static_cast<unsigned long>(counts.dropped));
+  return uploaded ? ReplayMs : ReplayBackoffMs;
+}
+
+static void cloudTask(void*) {
+  uint32_t lastPoll = 0, lastPublish = millis(), lastHistory = 0;
+  uint32_t historyDelay = 0;
+  bool wasReady = false, publishStatus = false;
+  for (;;) {
+    const uint32_t now = millis();
+    const time_t epoch = time(nullptr);
+    const bool ready = WiFi.status() == WL_CONNECTED && epoch >= gatewayHistory::MinUnixMs / 1000;
+    if (ready) {
+      gatewayAuto::ownsRobot();
+      if (!wasReady || now - lastPoll >= PollMs) {
+        pollCommands(epoch);
+        gatewayAuto::service(firebase);
+        lastPoll = millis();
+        if (!wasReady) {
+          lastPublish = now - LiveStepMs;
+          publishStatus = false;
+          historyDelay = 0;
+        }
+      } else if (now - lastPublish >= LiveStepMs) {
+        lastPublish = now;
+        if (publishStatus) {
+          firebase.request("PUT", StatusPath, buildStatus(gatewayRadio::latest(), epoch, now));
+        } else {
+          const auto sample = captureTelemetry();
+          if (sample.unixMs) firebase.request("PUT", LatestPath, buildTelemetry(sample, sample.unixMs));
+        }
+        publishStatus = !publishStatus;
+      } else if (!pending.key[0] && now - lastHistory >= historyDelay) {
+        const auto snap = gatewayRadio::latest();
+        const bool controlling = gatewayRadio::robotFresh(snap, millis()) &&
+                                 (snap.robot.flags & (AutoActive | WantFrame | Moving));
+        if (!controlling) {
+          historyDelay = uploadHistory();
+          lastHistory = millis();
+        }
+      }
     }
+    wasReady = ready;
+    vTaskDelay(pdMS_TO_TICKS(10));
   }
-  publishStatus = !publishStatus;
 }
 
 void setup() {
@@ -247,18 +346,19 @@ void setup() {
   gatewayRadio::begin();
   if (GATEWAY_WIFI_SSID[0]) WiFi.begin(GATEWAY_WIFI_SSID, GATEWAY_WIFI_PASSWORD);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
+  chipId = ESP.getEfuseMac();
+  historySession = (static_cast<uint64_t>(gatewayRadio::boot) << 32) | esp_random();
+  cloudConfigured = firebase.configured();
+  if (cloudConfigured && xTaskCreate(cloudTask, "gateway-cloud", 12288, nullptr, 1, nullptr) != pdPASS) {
+    cloudConfigured = false;
+    Serial.println("Gateway cloud task unavailable");
+  }
 }
 
 void loop() {
   const bool connected = WiFi.status() == WL_CONNECTED;
   if (connected && !wifiWasConnected) Serial.printf("Gateway Wi-Fi channel: %d\n", WiFi.channel());
   wifiWasConnected = connected;
-  const uint32_t now = millis();
-  const time_t epoch = time(nullptr);
-  if (connected && epoch >= 1700000000 && firebase.configured()) {
-    gatewayAuto::ownsRobot();  // Keep track of auto pick even when the queue is empty.
-    if (now - lastPoll >= PollMs) { lastPoll = now; pollCommands(epoch); gatewayAuto::service(firebase); }
-    if (millis() - lastPublish >= PublishMs) { lastPublish = millis(); publish(time(nullptr), lastPublish); }
-  }
+  collectHistory(connected);
   delay(5);
 }

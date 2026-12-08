@@ -871,7 +871,7 @@ bool firebaseSignIn() {
     return false;
   }
   if (code != 200) {
-    Serial.printf("[Firebase] Sign-in HTTP %d: %s\n", code, response.c_str());
+    Serial.printf("[Firebase] Sign-in HTTP %d\n", code);
     return false;
   }
 
@@ -906,7 +906,7 @@ bool firebaseRefreshAuth() {
     return false;
   }
   if (code != 200) {
-    Serial.printf("[Firebase] Refresh HTTP %d: %s\n", code, response.c_str());
+    Serial.printf("[Firebase] Refresh HTTP %d\n", code);
     firebaseReady = false;
     return firebaseSignIn();
   }

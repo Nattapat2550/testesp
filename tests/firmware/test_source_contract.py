@@ -52,6 +52,20 @@ class ExistingContractTests(unittest.TestCase):
         ):
             self.assertIn(f'"{path}"', GATEWAY)
 
+    def test_gateway_samples_without_cloud_and_replay_only_writes_history(self):
+        loop = GATEWAY.split("void loop()", 1)[1]
+        self.assertIn("collectHistory(connected);", loop)
+        self.assertNotIn("firebase.request", loop)
+        upload = section(GATEWAY, "static uint32_t uploadHistory", "static void cloudTask")
+        self.assertIn('firebase.request("PUT", path.c_str()', upload)
+        self.assertIn("String(HistoryPath)", upload)
+        self.assertNotIn("LatestPath", upload)
+        worker = section(GATEWAY, "static void cloudTask", "void setup()")
+        self.assertLess(worker.index("pollCommands(epoch)"), worker.index("uploadHistory()"))
+        self.assertLess(worker.index("gatewayAuto::service(firebase)"), worker.index("uploadHistory()"))
+        self.assertLess(worker.index("LatestPath"), worker.index("uploadHistory()"))
+        self.assertIn("AutoActive | WantFrame | Moving", worker)
+
 
 if __name__ == "__main__":
     unittest.main()

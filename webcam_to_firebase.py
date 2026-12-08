@@ -25,6 +25,8 @@ import urllib.request
 
 import cv2
 
+from firebase_http import SIGN_IN_URL, database_url, open_https, require_config
+
 
 def load_env_file(path: str) -> None:
     if not os.path.isfile(path):
@@ -47,10 +49,6 @@ AUTH_TOKEN = os.getenv("FIREBASE_AUTH_TOKEN", "")
 API_KEY = os.getenv("FIREBASE_API_KEY", "")
 EMAIL = os.getenv("FIREBASE_EMAIL", "")
 PASSWORD = os.getenv("FIREBASE_PASSWORD", "")
-SIGN_IN_URL = os.getenv(
-    "FIREBASE_SIGN_IN_URL",
-    "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword",
-)
 
 _token = ""
 _token_exp = 0.0
@@ -64,6 +62,8 @@ def get_token(force: bool = False) -> str:
         return ""
     if _token and not force and time.time() < _token_exp:
         return _token
+    if os.getenv("FIREBASE_SIGN_IN_URL", SIGN_IN_URL) != SIGN_IN_URL:
+        raise ValueError("FIREBASE_SIGN_IN_URL must use the Firebase Identity Toolkit endpoint.")
     body = json.dumps(
         {"email": EMAIL, "password": PASSWORD, "returnSecureToken": True}
     ).encode()
@@ -73,7 +73,7 @@ def get_token(force: bool = False) -> str:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with open_https(req, timeout=10) as resp:
         data = json.loads(resp.read())
     _token = data["idToken"]
     _token_exp = time.time() + int(data.get("expiresIn", 3600)) - 300
@@ -81,18 +81,17 @@ def get_token(force: bool = False) -> str:
 
 
 def put_latest(img_b64: str, ts: int) -> int:
-    url = f"{DB_URL}/camera/latest.json"
+    require_config(DB_URL, AUTH_TOKEN, API_KEY, EMAIL, PASSWORD)
     for attempt in range(2):
         token = get_token(force=attempt > 0)
-        full = url + ("?" + urllib.parse.urlencode({"auth": token}) if token else "")
         req = urllib.request.Request(
-            full,
+            database_url(DB_URL, "/camera/latest", token),
             data=json.dumps({"img": img_b64, "ts": ts}).encode(),
             headers={"Content-Type": "application/json"},
             method="PUT",
         )
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with open_https(req, timeout=10) as resp:
                 return resp.status
         except urllib.error.HTTPError as e:
             if e.code in (401, 403) and attempt == 0 and not AUTH_TOKEN:
@@ -119,10 +118,10 @@ def main() -> None:
     p.add_argument("--show", action="store_true", help="เปิดหน้าต่างพรีวิว (กด q เพื่อออก)")
     a = p.parse_args()
 
-    if not DB_URL:
-        raise SystemExit("ยังไม่ได้ตั้ง FIREBASE_DB_URL")
-    if not (AUTH_TOKEN or (API_KEY and EMAIL and PASSWORD)):
-        print("[warn] ไม่ได้ตั้งค่าล็อกอิน Firebase จะส่งแบบไม่มี auth")
+    try:
+        require_config(DB_URL, AUTH_TOKEN, API_KEY, EMAIL, PASSWORD)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
 
     is_still = os.path.isfile(a.source) and cv2.imread(a.source) is not None
     cap = None if is_still else open_source(a.source)
@@ -155,12 +154,12 @@ def main() -> None:
             try:
                 status = put_latest(img_b64, int(time.time()))
             except Exception as e:
-                status = f"error {e}"
+                status = f"error {type(e).__name__}"
             sent += 1
             ms = round((time.time() - t0) * 1000)
             print(f"[{sent}] HTTP {status}  {len(buf)} bytes  {ms} ms")
             if status in (401, 403):
-                print("  -> บัญชีนี้ไม่มีสิทธิ์เขียน /camera/latest ใช้อีเมล/รหัสชุดเดียวกับ secrets.h ของ gateway")
+                print("  -> ตรวจสอบสิทธิ์เขียน /camera/latest ของบัญชีเว็บแคม")
             if a.show:
                 cv2.imshow("webcam -> firebase", frame)
                 if cv2.waitKey(1) & 0xFF == ord("q"):
