@@ -640,14 +640,14 @@ const FIXED_METRICS = [
   { key: "ultrasonic_cm", label: "ระยะ Ultrasonic",          unit: "cm" },
   { key: "pitch_deg",     label: "มุมเอียง Pitch",           unit: "°"  },
   { key: "roll_deg",      label: "มุมเอียง Roll",            unit: "°"  },
-  { key: "temp_c",        label: "อุณหภูมิ (KY-013)",        unit: "°C" },
+  { key: "temp_c",        label: "อุณหภูมิ (DS18B20 / KY-001)", unit: "°C" },
   { key: "ldr_raw",       label: "ความเข้มแสง (KY-018)",    unit: ""   },
   { key: "hw485_a0",      label: "เสียง Analog (HW-485 A0)", unit: ""   },
   { key: "hw485_d0",      label: "เสียง Digital (HW-485 D0)",unit: ""   },
 ];
 const LABELS = Object.fromEntries(FIXED_METRICS.map(m => [m.key, [m.label, m.unit]]));
 const FIXED_KEYS = new Set(FIXED_METRICS.map(m => m.key));
-const TELEMETRY_NODE_ID = "robot_main";
+const TELEMETRY_NODE_ID = "gateway";   // node เริ่มต้นเมื่อยังไม่มีข้อมูล
 const HIDDEN_KEYS = new Set(["node_id", "ts", "seq"]);
 const now = () => Date.now() / 1000;
 
@@ -872,15 +872,17 @@ async function tick() {
   busy = true;
   try {
     const [robotLatest, status, ack, cam, det, ann] = await Promise.all([
-      dbGet("/telemetry/latest/" + encodeURIComponent(TELEMETRY_NODE_ID)),
+      dbGet("/telemetry/latest"),   // ดึงทุก node (gateway, node_chassis, ...)
       dbGet("/status/gateway"),
       dbGet("/commands/last_ack"),
       dbGet("/camera/latest"),
       dbGet("/vision/result"),
       dbGet("/vision/annotated")
     ]);
-    latestCache = robotLatest && typeof robotLatest === "object"
-      ? { [TELEMETRY_NODE_ID]: robotLatest }
+    // gateway_poll.ino เขียนลง /telemetry/latest/gateway และ /telemetry/latest/<nodeId จาก ESP-NOW>
+    // ไม่ได้เขียน robot_main อีกแล้ว -> แสดงทุก node ที่มีใน Firebase
+    latestCache = robotLatest && typeof robotLatest === "object" && Object.keys(robotLatest).length
+      ? robotLatest
       : { [TELEMETRY_NODE_ID]: {} };
     renderStatus(status);
     renderAck(ack);
