@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!requirements.txt
+!best.pt
+!vision_worker.py
+!firebase_http.py

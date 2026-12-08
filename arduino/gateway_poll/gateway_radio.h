@@ -3,6 +3,7 @@
 #include <DallasTemperature.h>
 #include <OneWire.h>
 #include <TestEspRadio.h>
+#include <TestEspTelemetry.h>
 
 namespace gatewayRadio {
 using namespace testesp;
@@ -13,11 +14,13 @@ constexpr int SoundPin = 4;
 constexpr uint32_t RetryMs = 160;
 constexpr uint32_t RadioCommandTimeoutMs = 800;
 constexpr uint32_t MaxDispatchAgeMs = 600;
+constexpr unsigned RobotReceiveDepth = 4;
 
 struct Snapshot {
   Packet robot, env;
   uint32_t robotAt = 0, envAt = 0;
 };
+struct RobotReading { Packet packet; uint32_t receivedAt; };
 struct Job { uint32_t seq; uint8_t action; };
 struct Outcome { uint32_t seq; Result result; };
 
@@ -30,7 +33,10 @@ static DallasTemperature ds18(&oneWire);
 static void receiveFrom(const uint8_t* mac, const uint8_t* bytes, int length) {
   Packet packet;
   if (memcmp(mac, ROBOT_MAC, sizeof(ROBOT_MAC)) != 0 || !decode(bytes, length, Robot, packet)) return;
-  if (packet.kind == RobotData) xQueueOverwrite(receivedRobot, &packet);
+  if (packet.kind == RobotData) {
+    const RobotReading reading = {packet, millis()};
+    xQueueSend(receivedRobot, &reading, 0);
+  }
   if (packet.kind == Ack && packet.target == boot) xQueueOverwrite(receivedAck, &packet);
 }
 
@@ -80,14 +86,19 @@ static void task(void*) {
   snap.env.boot = boot;
   uint32_t envSeq = 0, lastEnv = 0, commandStarted = 0, commandSent = 0;
   Packet command, target;
+  TelemetryReceiver telemetry;
   for (;;) {
-    const uint32_t now = millis();
-    Packet incoming;
-    if (xQueueReceive(receivedRobot, &incoming, 0) == pdTRUE &&
-        (incoming.boot == snap.robot.boot ? newer(incoming.seq, snap.robot.seq) : !robotFresh(snap, now))) {
-      snap.robot = incoming;
-      snap.robotAt = now;
+    Packet incoming, sampleAck;
+    RobotReading reading;
+    for (unsigned i = 0; i < RobotReceiveDepth && xQueueReceive(receivedRobot, &reading, 0) == pdTRUE; ++i) {
+      if (!fresh(millis(), reading.receivedAt)) continue;
+      const Packet& packet = reading.packet;
+      if (telemetry.receive(packet, reading.receivedAt, snap.robot, snap.robotAt) &&
+          packet.target == boot && telemetryRetryEligible(packet)) {
+        sampleAck = telemetryAck(packet, boot);
+      }
     }
+    const uint32_t now = millis();
     if (now - lastEnv >= SendPeriodMs) {
       lastEnv = now;
       snap.env.seq = increment(envSeq);
@@ -134,6 +145,7 @@ static void task(void*) {
         xQueueOverwrite(outcomes, &outcome);
       }
     }
+    if (available && sampleAck.seq) radioSend(ROBOT_MAC, sampleAck);
     readEnvironment(snap.env, now);
     xQueueOverwrite(snapshots, &snap);
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -147,7 +159,7 @@ static void begin() {
   analogSetAttenuation(ADC_11db);
   ds18.begin();
   ds18.setWaitForConversion(false);
-  receivedRobot = xQueueCreate(1, sizeof(Packet));
+  receivedRobot = xQueueCreate(RobotReceiveDepth, sizeof(RobotReading));
   receivedAck = xQueueCreate(1, sizeof(Packet));
   snapshots = xQueueCreate(1, sizeof(Snapshot));
   jobs = xQueueCreate(1, sizeof(Job));

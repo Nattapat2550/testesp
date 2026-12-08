@@ -1,11 +1,13 @@
 #pragma once
 
 #include <TestEspRadio.h>
+#include <TestEspTelemetry.h>
 
 namespace robotLink {
 using namespace testesp;
 
 static QueueHandle_t incomingEnv, incomingCommands, incomingTarget, outgoingTelemetry, outgoingAcks;
+static QueueHandle_t incomingTelemetryAck;
 static uint32_t boot, seq, lastSent;
 static bool available;
 static CommandWindow window;
@@ -17,6 +19,7 @@ static void receiveFrom(const uint8_t* mac, const uint8_t* bytes, int length) {
   if (packet.kind == Environment) xQueueOverwrite(incomingEnv, &packet);
   if (packet.kind == Command) xQueueSend(incomingCommands, &packet, 0);
   if (packet.kind == Target) xQueueOverwrite(incomingTarget, &packet);
+  if (packet.kind == TelemetryAck) xQueueOverwrite(incomingTelemetryAck, &packet);
 }
 
 #if ESP_IDF_VERSION_MAJOR >= 5
@@ -30,10 +33,18 @@ static void receive(const uint8_t* mac, const uint8_t* bytes, int length) {
 #endif
 
 static void sendTask(void*) {
+  TelemetryRetry telemetry;
   for (;;) {
     Packet packet;
     if (xQueueReceive(outgoingAcks, &packet, pdMS_TO_TICKS(20)) == pdTRUE) radioSend(GATEWAY_MAC, packet);
-    if (xQueueReceive(outgoingTelemetry, &packet, 0) == pdTRUE) radioSend(GATEWAY_MAC, packet);
+    if (xQueueReceive(incomingTelemetryAck, &packet, 0) == pdTRUE) telemetry.acknowledge(packet);
+    const uint32_t now = millis();
+    if (xQueueReceive(outgoingTelemetry, &packet, 0) == pdTRUE) {
+      telemetry.sent(packet, now);
+      radioSend(GATEWAY_MAC, packet);
+    } else if (telemetry.retry(now, packet)) {
+      radioSend(GATEWAY_MAC, packet);
+    }
   }
 }
 
@@ -45,7 +56,8 @@ static void begin() {
   incomingTarget = xQueueCreate(1, sizeof(Packet));
   outgoingTelemetry = xQueueCreate(1, sizeof(Packet));
   outgoingAcks = xQueueCreate(6, sizeof(Packet));
-  if (incomingEnv && incomingCommands && incomingTarget && outgoingTelemetry && outgoingAcks &&
+  incomingTelemetryAck = xQueueCreate(1, sizeof(Packet));
+  if (incomingEnv && incomingCommands && incomingTarget && outgoingTelemetry && outgoingAcks && incomingTelemetryAck &&
       radioStart(GATEWAY_MAC, ESPNOW_PMK, ESPNOW_LMK, receive)) {
     available = xTaskCreate(sendTask, "robot-radio", 4096, nullptr, 1, nullptr) == pdPASS;
     if (!available) esp_now_deinit();

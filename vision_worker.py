@@ -12,6 +12,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 from ultralytics import YOLO
 
+from firebase_http import SIGN_IN_URL, database_url, open_https, require_config
+
 # ==============================================================================
 # การตั้งค่าผ่าน Environment Variables บน Railway
 # ==============================================================================
@@ -64,7 +66,7 @@ def get_auth_token() -> str:
         return _cached_id_token
 
     url = (
-        "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="
+        SIGN_IN_URL + "?key="
         + urllib.parse.quote(FIREBASE_API_KEY)
     )
     payload = json.dumps(
@@ -78,7 +80,7 @@ def get_auth_token() -> str:
     req = urllib.request.Request(
         url, data=payload, headers={"Content-Type": "application/json"}, method="POST"
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with open_https(req, timeout=10) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         _cached_id_token = data["idToken"]
         _token_expires_at = time.time() + int(data.get("expiresIn", 3600)) - 300
@@ -86,54 +88,43 @@ def get_auth_token() -> str:
 
 
 def build_url(path: str) -> str:
-    clean = path.strip("/")
-    url = f"{FIREBASE_DB_URL}/{clean}.json"
-    token = get_auth_token()
-    if token:
-        url += "?" + urllib.parse.urlencode({"auth": token})
-    return url
+    return database_url(FIREBASE_DB_URL, path, get_auth_token())
 
 
 def fb_get(path: str) -> Any:
-    req = urllib.request.Request(build_url(path), method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        req = urllib.request.Request(build_url(path), method="GET")
+        with open_https(req, timeout=10) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw else None
     except Exception as e:
-        print(f"[FB GET Error] {path}: {e}")
+        print(f"[FB GET Error] {path}: {type(e).__name__}")
         return None
 
 
 def fb_put(path: str, data: dict[str, Any]) -> bool:
     body = json.dumps(data).encode("utf-8")
-    req = urllib.request.Request(
-        build_url(path),
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="PUT",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        req = urllib.request.Request(
+            build_url(path), data=body, headers={"Content-Type": "application/json"}, method="PUT"
+        )
+        with open_https(req, timeout=10) as resp:
             return 200 <= resp.status < 300
     except Exception as e:
-        print(f"[FB PUT Error] {path}: {e}")
+        print(f"[FB PUT Error] {path}: {type(e).__name__}")
         return False
 
 
 def fb_post(path: str, data: dict[str, Any]) -> bool:
     body = json.dumps(data).encode("utf-8")
-    req = urllib.request.Request(
-        build_url(path),
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        req = urllib.request.Request(
+            build_url(path), data=body, headers={"Content-Type": "application/json"}, method="POST"
+        )
+        with open_https(req, timeout=10) as resp:
             return 200 <= resp.status < 300
     except Exception as e:
-        print(f"[FB POST Error] {path}: {e}")
+        print(f"[FB POST Error] {path}: {type(e).__name__}")
         return False
 
 
@@ -148,9 +139,10 @@ def push_second_cloud(summary: dict[str, Any]) -> None:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        urllib.request.urlopen(req, timeout=5).read()
+        with open_https(req, timeout=5) as resp:
+            resp.read()
     except Exception as e:
-        print(f"[Second Cloud Warn] {e}")
+        print(f"[Second Cloud Warn] {type(e).__name__}")
 
 
 # ==============================================================================
@@ -257,6 +249,10 @@ def dispatch_actions(actions: list[str], label: str, state_name: str, now_sec: i
 
 
 def main() -> None:
+    try:
+        require_config(FIREBASE_DB_URL, FIREBASE_AUTH_TOKEN, FIREBASE_API_KEY, FIREBASE_EMAIL, FIREBASE_PASSWORD)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     model_file = Path(MODEL_PATH)
     if not model_file.exists():
         raise FileNotFoundError(f"ไม่พบไฟล์โมเดล: {model_file.resolve()}")

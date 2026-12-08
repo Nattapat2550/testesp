@@ -15,6 +15,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY best.pt .
-COPY vision_worker.py .
+COPY vision_worker.py firebase_http.py ./
 
 CMD ["python", "vision_worker.py"]

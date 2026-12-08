@@ -7,7 +7,7 @@
 
 namespace testesp {
 
-enum Kind : uint8_t { RobotData = 1, Environment = 2, Command = 3, Ack = 4, Target = 5 };
+enum Kind : uint8_t { RobotData = 1, Environment = 2, Command = 3, Ack = 4, Target = 5, TelemetryAck = 6 };
 enum Node : uint8_t { Robot = 1, Gateway = 2 };
 enum Flag : uint8_t { First = 1, Second = 2, Third = 4, Moving = 8, WantFrame = 16, AutoActive = 32 };
 enum Result : uint8_t { Executed = 1, Expired = 2, Duplicate = 3, Unavailable = 4 };
@@ -133,6 +133,10 @@ inline bool decode(const uint8_t* bytes, size_t length, Node sender, Packet& pac
       valid = sender == Gateway && value.target && value.code == 0 && value.c == 0 && !(value.flags & ~First) &&
               ((value.flags & First) ? std::fabs(value.a) <= 1.001f && std::fabs(value.b) <= 1.001f
                                      : value.a == 0 && value.b == 0);
+      break;
+    case TelemetryAck:
+      valid = sender == Gateway && value.target && value.code == 0 && value.flags == 0 &&
+              value.stamp == 0 && value.a == 0 && value.b == 0 && value.c == 0;
       break;
     case Command:
     case Ack:

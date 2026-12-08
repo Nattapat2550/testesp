@@ -51,11 +51,30 @@ For a supervised bench run, select the corresponding board and its actual serial
 
 ## Communication and Firebase
 
-- ESP-NOW packets are 36-byte little-endian messages with a version, role, type, validity flags, boot ID, sequence, timestamp or deadline, and three numeric slots. Receive callbacks validate the configured sender and packet and enqueue without waiting. Chassis and environmental queues carry the latest value. Robot-clock deadlines and session IDs bound how long an old packet can affect the robot.
+- ESP-NOW packets are 36-byte little-endian messages with a version, role, type, validity flags, boot ID, sequence, timestamp or deadline, and three numeric slots. Receive callbacks validate the configured sender and packet and enqueue without waiting. Robot-clock deadlines and session IDs bound how long an old packet can affect the robot.
+- The robot sends chassis telemetry every 200 ms. The gateway acknowledges paired samples using a separate `TelemetryAck` packet, which includes the sending gateway boot ID, robot boot ID and sample sequence. The robot retries an unacknowledged sample once after 80 ms, within the original 200 ms slot. New samples take precedence, and samples sent during Auto Pick use their regular transmission slot to protect frame requests. The gateway re-acknowledges duplicates without changing the reading or extending its freshness. The packet version and other message layouts are unchanged. Mixed versions keep best-effort telemetry and existing control traffic. Update the ESP32 gateway and ESP32-S3 together to enable telemetry ACK/retry. The ESP32-CAM can keep its current firmware.
 - A radio task retries the same command ID for up to 800 ms. Only the robot control loop applies the command. Retries return the cached result without repeating a servo step or extending a movement. After 1.5 s without a fresh gateway heartbeat, the robot loop stops movement owned by the radio link. Its existing web and voice watchdogs run locally. The gateway NVS journal retains one command receipt until Firebase accepts it. A reboot with an unresolved claim produces an unconfirmed result without replaying the command.
 - A capture uses `SNAP <16 hex digits>` and `IMG:<same tag>:<Base64>` or `ERR:<same tag>:<reason>`. The camera also accepts legacy untagged `SNAP`. The gateway allows one request at a time and ignores replies with another tag. It validates Base64 and the QVGA JPEG structure, with a 48 KiB JPEG limit and a 12 s UART deadline. It reports execution only after successful Firebase upload.
-- Firebase uses `/commands/pending`, `/commands/last_ack`, `/status/gateway`, `/telemetry/latest/robot_main`, `/telemetry/logs/robot_main` and `/camera/latest`. The gateway writes `img` and Unix-seconds `ts` together under `/camera/latest`. The existing vision worker consumes those fields and writes its usual vision outputs. Give the gateway identity permission to read/delete pending commands and write the receipt, telemetry, status and camera paths.
+- Firebase uses `/commands/pending`, `/commands/last_ack`, `/status/gateway`, `/telemetry/latest/robot_main`, `/telemetry/logs/robot_main` and `/camera/latest`. The gateway writes `img` and Unix-seconds `ts` together under `/camera/latest`. The existing vision worker consumes those fields and writes its usual vision outputs. Give the gateway identity permission to read/delete pending commands, read `/vision/result` for Auto Pick and write the receipt, telemetry, status and camera paths. Allow history writes to each sample child path. See the [E5 audit](../PROJECT_REQUIREMENTS_AUDIT.md#e5-security) for the identity and path matrix.
 - `robot_main` retains the combined sensor fields and units and adds the source-node IDs, independent sequences and `robot_link_ok`. Firebase omits unavailable readings, including analog microphone A0. The robot’s local web API uses JSON `null` for A0 and stale or missing readings. The hosted dashboard and Discord consumer already tolerate absent measurements.
+
+## Telemetry store-and-forward
+
+- The gateway samples history on the original 8-second telemetry tick with a 30-second logging threshold, normally one row every 32 seconds. The radio and sensor tasks keep their existing cadence. Sampling and the RAM queue operate through Internet and Firebase failures. A missing radio link leaves gateway measurements available and omits chassis readings after the link timeout.
+- The gateway keeps 64 historical rows in RAM, about 34 minutes at the normal cadence. At capacity it drops the incoming row and retains the oldest rows for FIFO upload. Reboot or loss of power clears queued rows and counters. The command receipt journal continues to use NVS. Historical records and control actions use separate paths.
+- Each sample keeps its capture time and source sequences. Before the gateway obtains valid time, a sample retains its monotonic capture time. The first valid wall clock from the same boot anchors those earlier samples. The gateway publishes them only after synchronization and their reconstructed Unix timestamps are approximate within clock drift. A sample captured with valid wall time retains that time across network outages.
+- The cloud worker checks commands and services Auto Pick before telemetry. It publishes `/telemetry/latest/robot_main` from the current snapshot. It retries history at a fixed child key using `PUT`, so a lost response can safely be retried. Successful history writes are paced to at most one per second, and unsuccessful writes wait four seconds. The worker pauses history while the chassis is moving, Auto Pick is active or a command receipt is pending. An HTTPS request already in flight must return or time out before the next cloud poll. Local control, watchdogs and sensor collection run independently.
+- `/status/gateway` reports `buffered_items`, `replayed_samples` and `dropped_samples` for the current boot. `replayed_samples` counts confirmed deliveries that had to wait for connectivity, an earlier row or a failed write. At 115200 baud, the gateway logs `Telemetry buffered`, `Telemetry retained (upload failed)`, `Telemetry replayed` and overflow events with sequence and count information.
+
+### Demonstrate an Internet outage
+
+1. On an existing fixed-channel 2.4 GHz network, open the gateway Serial Monitor at 115200 baud. Record the Wi-Fi channel, verify `robot_link_ok`, and record the latest Firebase timestamp, history timestamp and counters. Park the robot for this test.
+2. Disconnect the router's WAN uplink or use its existing Internet-access control for just the gateway. Keep the access point powered and its 2.4 GHz channel unchanged. Leave the hotspot running if it provides the local network. A hotspot shutdown can cut ESP-NOW as well as Internet access.
+3. Leave the outage in place for at least two minutes. Change the light at the LDR and move an object by hand in front of the stationary robot’s sonar. Confirm that `Telemetry buffered` continues and that both source sequence numbers are nonzero and advance. Firebase should show the last online record while the WAN is down.
+4. Restore the WAN. Compare the new history rows with the Serial Monitor. Verify one row per logged sequence in FIFO delivery order, capture timestamps inside the outage, decreasing queue depth, and increasing `replayed_samples`. Check that `latest` shows a current timestamp as history catches up. A repeat at the same child key leaves one history row.
+5. To demonstrate Firebase failure with working Wi-Fi, use a separate test project and a gateway identity temporarily denied only history writes. Confirm `Telemetry retained (upload failed)` while live telemetry advances, then restore the test permission and observe replay. Use the offline host test to reproduce this case without changing a deployment.
+
+For a separate radio-link test with the Internet available, turn off the stationary ESP32-S3 and observe `robot_link_ok: false` and continued gateway readings after the 1.5-second link timeout. Bring it back on the same channel and check that new chassis sequences resume. The supervised movement-stop check below uses the same local watchdog.
 
 ## Physical test procedure
 
@@ -73,24 +92,26 @@ For a supervised bench run, select the corresponding board and its actual serial
 | M3 | Encrypted ESP-NOW sends node telemetry to the gateway. The codec and receiver contract passed host tests. | Demonstrate the live robot-to-gateway transfer. |
 | E1 | Three robot tasks with queues. Ultrasonic priority 3 for Echo completion, MPU6050 priority 2 for regular I²C, and radio priority 1 to yield to sampling. Actuators remain owned by the control loop. | Measure task timing, stack headroom and watchdog behavior on the ESP32-S3. |
 | E2 | GPIO 15 ISR timestamps the edges and uses a FromISR queue. Distance calculation and timeout processing are deferred to the ultrasonic task. | Measure echo timing, timeout and recovery. |
+| E4 | Command ACK/retry, command NVS journal, chassis telemetry ACK/retry and bounded history replay. | Demonstrate WAN recovery, radio link loss and emergency stopping on the current firmware. |
+| E5 | Authenticated HTTPS, certificate verification, encrypted ESP-NOW and ignored local credential files. | Verify production Firebase rules and complete historical credential remediation. |
 | E8 | The original MPU6050 register write, burst read, scale factors, tilt math and recovery are preserved. | Compare actual axis readings and demonstrate recovery. |
 
-E4 is unscored. The journal stores command receipts for later delivery. Historical sensor data has no outage replay buffer. Live radio pairing, UART reliability, camera power, TLS credentials and Firebase rules need bench verification. A cloud STOP may wait behind an active capture. The robot’s local watchdog runs independently of the gateway, and local HTTP processing still affects its loop cadence. The robot’s Wi-Fi page scans asynchronously, so enter the SSID manually or reload the page for scan results.
-
-All three sketches compiled and linked against Arduino-ESP32 3.3.12. The existing 67 Python project tests and 64 Discord tests passed. The host checks below cover the wire protocol, leases and command retries, camera framing and upload failures, source compatibility, and both web views. No board was flashed for this verification.
+Live radio pairing, UART reliability, camera power, TLS credentials and Firebase rules need bench verification. A cloud STOP may wait behind an active capture. The robot’s local watchdog runs independently of the gateway, and local HTTP processing still affects its loop cadence. The robot’s Wi-Fi page scans asynchronously, so enter the SSID manually or reload the page for scan results.
 
 ## Files and host checks
 
 - `arduino/sensor_node/` contains `sensor_node.ino`, `control_page.h`, `robot_link.h` and `robot_config.example.h`.
-- `arduino/gateway_poll/` contains `gateway_poll.ino`, `firebase_client.h`, `gateway_camera.h`, `gateway_radio.h` and `gateway_config.example.h`.
+- `arduino/gateway_poll/` contains `gateway_poll.ino`, `gateway_history.h`, `firebase_client.h`, `gateway_camera.h`, `gateway_auto.h`, `gateway_radio.h` and `gateway_config.example.h`.
 - `arduino/espcam/espcam.ino` contains the camera application.
-- `arduino/libraries/TestEspProtocol/` contains `library.properties`, `src/TestEspProtocol.h`, `src/TestEspRadio.h` and `src/TestEspCamera.h`.
-- `tests/firmware/` contains `test_three_board.cpp`, `test_source_contract.py` and `test_consumers.js`.
+- `arduino/libraries/TestEspProtocol/` includes the wire codec, the encrypted radio and camera helpers, and `src/TestEspTelemetry.h`.
+- `tests/firmware/` contains `test_three_board.cpp`, `test_reliable_telemetry.cpp`, `test_source_contract.py` and `test_consumers.js`.
 - `docs/three-board-integration.md` is this guide.
 
 ```sh
 g++ -std=c++11 -Wall -Wextra -Werror -Iarduino/libraries/TestEspProtocol/src tests/firmware/test_three_board.cpp -o /tmp/test-three-board
 /tmp/test-three-board
+g++ -std=c++11 -Wall -Wextra -Werror -Iarduino/libraries/TestEspProtocol/src -Iarduino/gateway_poll tests/firmware/test_reliable_telemetry.cpp -o /tmp/test-reliable-telemetry
+/tmp/test-reliable-telemetry
 python tests/firmware/test_source_contract.py
 node tests/firmware/test_consumers.js
 ```
