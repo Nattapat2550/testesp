@@ -3,7 +3,7 @@
 //
 // Serial:  w s a d q e z c j l r t f g x = ทิศ | 1-9, +, - = ความเร็ว
 //          u i o p (ทดสอบทีละล้อ FL FR RL RR เดินหน้า) | U I O P (ถอย)
-//          v = พิมพ์ค่าเซนเซอร์ทั้งหมด
+//          v = พิมพ์ค่าเซนเซอร์ทั้งหมด | k = ไปคีบอัตโนมัติ (x = ยกเลิก)
 //
 // ไลบรารีที่ต้องติดตั้ง: Adafruit PWM Servo Driver (+ Adafruit BusIO), OneWire, DallasTemperature
 //
@@ -550,6 +550,8 @@ const unsigned long VOICE_DRIVE_MS = 3000;   // รถวิ่งจากเ�
 #define V_ARM   3
 #define V_GRIP  4
 
+#include "auto_pick.h"   // สั่งครั้งเดียวแล้วไปคีบเอง
+
 struct VoiceKw { const char* word; const char* label; int act; int arg; };
 
 // เพิ่มคำพ้อง/คำที่ตัวถอดเสียงสะกดต่างกันได้ที่นี่ (label เดิมได้)
@@ -632,10 +634,16 @@ String voiceHandle(String text) {
       text.indexOf("เบรค") >= 0 || text.indexOf("จอด") >= 0 ||
       text.indexOf("stop") >= 0 || text.indexOf("halt") >= 0 ||
       text.indexOf("brake") >= 0) {
+    autoPickAbort("หยุด");
     stopAll();
     remoteDriving = voiceDriving = false;
     Serial.println("เสียง: หยุด");
     return "หยุด";
+  }
+
+  if (autoPickWanted(text)) {
+    autoPickStart("เสียง");
+    return "ไปคีบอัตโนมัติ";
   }
 
   const int n = sizeof(VOICE_KW) / sizeof(VOICE_KW[0]);
@@ -717,6 +725,7 @@ String htmlEscape(const String& s) {
 // ---------- API: รถ ----------
 void handleDrive() {
   String c = server.arg("c");
+  if (c == "x") autoPickAbort("กดหยุดบนเว็บ");
   if (c.length() != 1 || !runDriveCmd(c.charAt(0))) {
     server.send(400, "text/plain", "คำสั่งไม่ถูกต้อง");
     return;
@@ -888,6 +897,8 @@ void handleSerial() {
   if (cmd == '+') { setSpeed(speedVal + 20); return; }
   if (cmd == '-') { setSpeed(speedVal - 20); return; }
   if (cmd == 'v') { printSensors(); return; }
+  if (cmd == 'k') { autoPickStart("Serial"); return; }
+  if (cmd == 'x' || cmd == ' ') autoPickAbort("Serial");
 
   if (runDriveCmd(cmd)) {      // คำสั่ง Serial ไม่ถูก failsafe หยุด
     webDriving = false;
@@ -946,6 +957,7 @@ void setup() {
   server.on("/api/servo", HTTP_GET, handleServo);
   server.on("/api/sensors", HTTP_GET, handleSensors);
   server.on("/api/voice", HTTP_GET, handleVoice);
+  server.on("/api/auto", HTTP_GET, []() { autoPickHttp(server); });
   server.onNotFound(handleNotFound);
   server.begin();
 
@@ -961,5 +973,6 @@ void loop() {
   voiceWatchdog();
   updateServoOutputs();
   updateSensors();
+  autoPickLoop();
   robotLink::service();
 }

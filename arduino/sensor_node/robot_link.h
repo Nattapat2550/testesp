@@ -5,7 +5,7 @@
 namespace robotLink {
 using namespace testesp;
 
-static QueueHandle_t incomingEnv, incomingCommands, outgoingTelemetry, outgoingAcks;
+static QueueHandle_t incomingEnv, incomingCommands, incomingTarget, outgoingTelemetry, outgoingAcks;
 static uint32_t boot, seq, lastSent;
 static bool available;
 static CommandWindow window;
@@ -16,6 +16,7 @@ static void receiveFrom(const uint8_t* mac, const uint8_t* bytes, int length) {
       !decode(bytes, length, Gateway, packet) || packet.target != boot) return;
   if (packet.kind == Environment) xQueueOverwrite(incomingEnv, &packet);
   if (packet.kind == Command) xQueueSend(incomingCommands, &packet, 0);
+  if (packet.kind == Target) xQueueOverwrite(incomingTarget, &packet);
 }
 
 #if ESP_IDF_VERSION_MAJOR >= 5
@@ -41,9 +42,10 @@ static void begin() {
   Serial.printf("Robot STA MAC: %s; channel: %d\n", WiFi.macAddress().c_str(), WiFi.channel());
   incomingEnv = xQueueCreate(1, sizeof(Packet));
   incomingCommands = xQueueCreate(6, sizeof(Packet));
+  incomingTarget = xQueueCreate(1, sizeof(Packet));
   outgoingTelemetry = xQueueCreate(1, sizeof(Packet));
   outgoingAcks = xQueueCreate(6, sizeof(Packet));
-  if (incomingEnv && incomingCommands && outgoingTelemetry && outgoingAcks &&
+  if (incomingEnv && incomingCommands && incomingTarget && outgoingTelemetry && outgoingAcks &&
       radioStart(GATEWAY_MAC, ESPNOW_PMK, ESPNOW_LMK, receive)) {
     available = xTaskCreate(sendTask, "robot-radio", 4096, nullptr, 1, nullptr) == pdPASS;
     if (!available) esp_now_deinit();
@@ -52,7 +54,10 @@ static void begin() {
 }
 
 static Result execute(uint8_t action) {
-  if (action == Stop) {
+  if (action == AutoPick) {
+    autoPickStart("เว็บ");
+  } else if (action == Stop) {
+    autoPickAbort("stop");
     stopAll();
     remoteDriving = webDriving = voiceDriving = false;
   } else if (const char key = driveKey(action)) {
@@ -91,9 +96,14 @@ static void service() {
       voiceDriving = false;
     }
     remoteDriving = false;
+    autoPickAbort("ขาดการเชื่อมต่อกับ gateway");
   }
   if (!voiceDriving) remoteDriving = false;
   if (!available) return;
+
+  if (xQueueReceive(incomingTarget, &packet, 0) == pdTRUE && packet.boot == window.connectedGateway(now)) {
+    apDeliverFrame(static_cast<uint8_t>(packet.seq), packet.flags & First, packet.a, packet.b);
+  }
 
   // Bound control-loop work and give the existing local watchdogs a turn each iteration.
   if (xQueueReceive(incomingCommands, &packet, 0) == pdTRUE) {
@@ -129,6 +139,11 @@ static void service() {
       telemetry.c = mpuRoll;
     }
     if (carIsMoving()) telemetry.flags |= Moving;
+    if (autoPickActive()) telemetry.flags |= AutoActive;
+    if (const uint8_t frame = apFrameWanted()) {
+      telemetry.flags |= WantFrame;
+      telemetry.code = frame;
+    }
     xQueueOverwrite(outgoingTelemetry, &telemetry);
   }
 }

@@ -21,7 +21,7 @@ struct Snapshot {
 struct Job { uint32_t seq; uint8_t action; };
 struct Outcome { uint32_t seq; Result result; };
 
-static QueueHandle_t receivedRobot, receivedAck, snapshots, jobs, outcomes;
+static QueueHandle_t receivedRobot, receivedAck, snapshots, jobs, outcomes, targets;
 static uint32_t boot, nextJob;
 static bool available;
 static OneWire oneWire(TemperaturePin);
@@ -79,7 +79,7 @@ static void task(void*) {
   snap.env.node = Gateway;
   snap.env.boot = boot;
   uint32_t envSeq = 0, lastEnv = 0, commandStarted = 0, commandSent = 0;
-  Packet command;
+  Packet command, target;
   for (;;) {
     const uint32_t now = millis();
     Packet incoming;
@@ -96,6 +96,10 @@ static void task(void*) {
         snap.env.target = snap.robot.boot;
         snap.env.stamp = snap.robot.stamp + PacketWindowMs;
         if (available) radioSend(ROBOT_MAC, snap.env);
+        // Repeat the eraser position until the robot stops asking for this frame.
+        xQueueReceive(targets, &target, 0);
+        if (available && (snap.robot.flags & WantFrame) && target.target == snap.robot.boot &&
+            target.seq == snap.robot.code) radioSend(ROBOT_MAC, target);
       }
     }
     if (command.seq) {
@@ -148,7 +152,8 @@ static void begin() {
   snapshots = xQueueCreate(1, sizeof(Snapshot));
   jobs = xQueueCreate(1, sizeof(Job));
   outcomes = xQueueCreate(1, sizeof(Outcome));
-  if (receivedRobot && receivedAck && snapshots && jobs && outcomes) {
+  targets = xQueueCreate(1, sizeof(Packet));
+  if (receivedRobot && receivedAck && snapshots && jobs && outcomes && targets) {
     available = radioStart(ROBOT_MAC, ESPNOW_PMK, ESPNOW_LMK, receive);
     if (xTaskCreate(task, "gateway-radio", 4096, nullptr, 2, nullptr) == pdPASS) return;
     if (available) esp_now_deinit();
@@ -161,6 +166,18 @@ static Snapshot latest() {
   Snapshot value;
   if (snapshots) xQueuePeek(snapshots, &value, 0);
   return value;
+}
+
+static void sendTarget(uint32_t robotBoot, uint8_t request, bool found, float cx, float cy) {
+  if (!targets) return;
+  Packet packet;
+  packet.kind = Target;
+  packet.node = Gateway;
+  packet.boot = boot;
+  packet.target = robotBoot;
+  packet.seq = request;
+  if (found) { packet.flags = First; packet.a = cx; packet.b = cy; }
+  xQueueOverwrite(targets, &packet);
 }
 
 static Result dispatch(uint8_t action) {
