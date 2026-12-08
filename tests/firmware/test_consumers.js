@@ -26,7 +26,7 @@ async function main() {
   const registry = {};
   const lookup = id => registry[id] ??= element("div");
   const cloud = vm.createContext({ $: lookup, el: element });
-  vm.runInContext(fragment(dashboard, "const LABELS", "function syncSelectors"), cloud);
+  vm.runInContext(fragment(dashboard, "const FIXED_METRICS", "function syncSelectors"), cloud);
   const now = Math.floor(Date.now() / 1000);
   cloud.renderNodes({
     robot_main: { node_id: "robot_main", ts: now, seq: 14, ultrasonic_cm: 19.5, temp_c: 24, ldr_raw: 2000,

@@ -1,226 +1,411 @@
-"""
-vision_worker.py — รอภาพใหม่จาก Firebase -> Detect ยางลบด้วย best.pt -> เขียนผลกลับ Firebase
-
-ล็อกอินด้วยบัญชี Firebase สำหรับ vision worker ตามที่ตั้งค่าใน environment variables (ดู README.md)
-
-ติดตั้ง:  python -m pip install ultralytics opencv-python numpy requests
-ต้องมี:   best.pt
-"""
 import base64
+import io
+import json
 import os
 import time
-from urllib.parse import urlsplit
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
 
-import cv2
 import numpy as np
-import requests
+from PIL import Image, ImageDraw
 from ultralytics import YOLO
 
-MODEL_PATH = "best.pt"
-CONF_TH = 0.5
-POLL_SEC = 0.2            # เช็กภาพใหม่ทุกกี่วินาที
-# class ใน best.pt ของเรา: "black-eraser", "wrapped eraser"
-TARGET_CLASSES = {"black-eraser", "wrapped eraser"}
+# ==============================================================================
+# การตั้งค่าผ่าน Environment Variables บน Railway
+# ==============================================================================
+FIREBASE_DB_URL = os.getenv(
+    "FIREBASE_DB_URL",
+    "https://your-project-id-default-rtdb.asia-southeast1.firebasedatabase.app",
+).rstrip("/")
+FIREBASE_AUTH_TOKEN = os.getenv("FIREBASE_AUTH_TOKEN", "")
+FIREBASE_API_KEY = os.getenv("FIREBASE_API_KEY", "")
+FIREBASE_EMAIL = os.getenv("FIREBASE_EMAIL", "")
+FIREBASE_PASSWORD = os.getenv("FIREBASE_PASSWORD", "")
+
+MODEL_PATH = os.getenv("YOLO_MODEL_PATH", "best.pt")
+CONF_THRESHOLD = float(os.getenv("YOLO_CONF_THRESHOLD", "0.45"))
+POLL_INTERVAL_SEC = float(os.getenv("POLL_INTERVAL_SEC", "0.35"))
+
+AUTO_CONTROL_ENABLED = os.getenv("AUTO_CONTROL_ENABLED", "true").lower() == "true"
+AUTO_SEARCH_ENABLED = os.getenv("AUTO_SEARCH_ENABLED", "false").lower() == "true"
+TELEMETRY_NODE_ID = os.getenv("TELEMETRY_NODE_ID", "robot_main")
+
+# เกณฑ์ระยะจาก Ultrasonic (หน่วย cm — ใช้เมื่อบอร์ดส่งค่าเข้ามาสดไม่เกิน 10 วินาที)
+US_PICK_MIN_CM = float(os.getenv("US_PICK_MIN_CM", "10.0"))
+US_PICK_MAX_CM = float(os.getenv("US_PICK_MAX_CM", "18.0"))
+
+# เกณฑ์สำรองจากขนาดกรอบภาพ (ใช้เมื่อไม่มีค่า Ultrasonic หรือเทสต์ผ่าน Mock Webcam)
+PICKUP_AREA_MIN = float(os.getenv("PICKUP_AREA_MIN", "0.045"))
+PICKUP_AREA_MAX = float(os.getenv("PICKUP_AREA_MAX", "0.22"))
+
+# เกณฑ์จัดแนวแกน X (-1.0 ซ้ายสุด ถึง +1.0 ขวาสุด)
+CX_CENTER_TOL = float(os.getenv("CX_CENTER_TOL", "0.14"))     # ตรงกลางพร้อมคีบ/เดินตรง
+CX_SLIDE_TOL = float(os.getenv("CX_SLIDE_TOL", "0.35"))       # เอียงปานกลาง -> สไลด์ข้าง/เฉียง
+CMD_COOLDOWN_SEC = float(os.getenv("CMD_COOLDOWN_SEC", "0.75"))
+
+SECOND_CLOUD_WEBHOOK = os.getenv("SECOND_CLOUD_WEBHOOK", "")
+
+# ==============================================================================
+# ระบบจัดการ Firebase Auth Token อัตโนมัติ
+# ==============================================================================
+_cached_id_token: str = ""
+_token_expires_at: float = 0.0
 
 
-def load_firebase_config():
-    names = ("FIREBASE_API_KEY", "FIREBASE_DB_URL", "FIREBASE_EMAIL", "FIREBASE_PASSWORD")
-    values = [os.getenv(name, "") for name in names]
-    missing = [name for name, value in zip(names, values) if not value.strip()]
-    if missing:
-        raise SystemExit("Set these Firebase environment variables: " + ", ".join(missing))
+def get_auth_token() -> str:
+    global _cached_id_token, _token_expires_at
+    if FIREBASE_AUTH_TOKEN:
+        return FIREBASE_AUTH_TOKEN
+    if not (FIREBASE_API_KEY and FIREBASE_EMAIL and FIREBASE_PASSWORD):
+        return ""
+    if _cached_id_token and time.time() < _token_expires_at:
+        return _cached_id_token
 
-    api_key, db_url, email, password = values
-    db_url = db_url.strip().rstrip("/")
+    url = (
+        "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="
+        + urllib.parse.quote(FIREBASE_API_KEY)
+    )
+    payload = json.dumps(
+        {
+            "email": FIREBASE_EMAIL,
+            "password": FIREBASE_PASSWORD,
+            "returnSecureToken": True,
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        url, data=payload, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        _cached_id_token = data["idToken"]
+        _token_expires_at = time.time() + int(data.get("expiresIn", 3600)) - 300
+        return _cached_id_token
+
+
+def build_url(path: str) -> str:
+    clean = path.strip("/")
+    url = f"{FIREBASE_DB_URL}/{clean}.json"
+    token = get_auth_token()
+    if token:
+        url += "?" + urllib.parse.urlencode({"auth": token})
+    return url
+
+
+def fb_get(path: str) -> Any:
+    req = urllib.request.Request(build_url(path), method="GET")
     try:
-        url = urlsplit(db_url)
-        valid_url = (url.scheme == "https" and url.hostname and url.username is None and url.password is None
-                     and not url.path and (url.port is None or url.port > 0)
-                     and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c in "?#\\" for c in db_url))
-    except ValueError:
-        valid_url = False
-    if not valid_url:
-        raise SystemExit("FIREBASE_DB_URL must be an HTTPS database root URL without credentials.")
-    return api_key.strip(), db_url, email.strip(), password
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else None
+    except Exception as e:
+        print(f"[FB GET Error] {path}: {e}")
+        return None
 
 
-# ---------------- Auth (เหมือนใน dashboard.html) ----------------
-_tok = {"id": "", "refresh": "", "exp": 0}
-
-
-def require_firebase_success(response):
-    if not 200 <= response.status_code < 300:
-        raise requests.HTTPError(response=response)
-
-
-def firebase_error_message(error):
-    if error.response is not None:
-        return f"Firebase request failed (HTTP {error.response.status_code})."
-    return "Firebase connection or response failed."
-
-
-def update_token(response, id_field, refresh_field, expiry_field):
+def fb_put(path: str, data: dict[str, Any]) -> bool:
+    body = json.dumps(data).encode("utf-8")
+    req = urllib.request.Request(
+        build_url(path),
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="PUT",
+    )
     try:
-        data = response.json()
-        id_token = data[id_field]
-        refresh_token = data[refresh_field]
-        expires_in = int(data.get(expiry_field, 3600))
-    except (KeyError, TypeError, ValueError, OverflowError):
-        raise requests.RequestException("Invalid Firebase authentication response.") from None
-    _tok.update(id=id_token, refresh=refresh_token, exp=time.time() + expires_in - 300)
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return 200 <= resp.status < 300
+    except Exception as e:
+        print(f"[FB PUT Error] {path}: {e}")
+        return False
 
 
-def sign_in():
-    r = http.post(
-        "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword",
-        params={"key": API_KEY},
-        json={"email": EMAIL, "password": PASSWORD, "returnSecureToken": True},
-        timeout=15, allow_redirects=False)
-    require_firebase_success(r)
-    update_token(r, "idToken", "refreshToken", "expiresIn")
-    print("ล็อกอินสำเร็จ")
+def fb_post(path: str, data: dict[str, Any]) -> bool:
+    body = json.dumps(data).encode("utf-8")
+    req = urllib.request.Request(
+        build_url(path),
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return 200 <= resp.status < 300
+    except Exception as e:
+        print(f"[FB POST Error] {path}: {e}")
+        return False
 
 
-def refresh():
-    r = http.post("https://securetoken.googleapis.com/v1/token", params={"key": API_KEY},
-                  data={"grant_type": "refresh_token", "refresh_token": _tok["refresh"]},
-                  timeout=15, allow_redirects=False)
-    if r.status_code >= 400:
-        return sign_in()
-    require_firebase_success(r)
-    update_token(r, "id_token", "refresh_token", "expires_in")
+def push_second_cloud(summary: dict[str, Any]) -> None:
+    if not SECOND_CLOUD_WEBHOOK:
+        return
+    try:
+        body = json.dumps(summary).encode("utf-8")
+        req = urllib.request.Request(
+            SECOND_CLOUD_WEBHOOK,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception as e:
+        print(f"[Second Cloud Warn] {e}")
 
 
-def token():
-    if not _tok["id"]:
-        sign_in()
-    elif time.time() > _tok["exp"]:
-        refresh()
-    return _tok["id"]
-
-
-def db_get(path):
-    r = http.get(f"{DB_URL}{path}.json", params={"auth": token()}, timeout=15, allow_redirects=False)
-    if r.status_code == 401:
-        _tok["exp"] = 0
-        r = http.get(f"{DB_URL}{path}.json", params={"auth": token()}, timeout=15, allow_redirects=False)
-    require_firebase_success(r)
-    return r.json()
-
-
-def db_put(path, data):
-    r = http.put(f"{DB_URL}{path}.json", params={"auth": token()}, json=data, timeout=15, allow_redirects=False)
-    if r.status_code == 401:
-        _tok["exp"] = 0
-        r = http.put(f"{DB_URL}{path}.json", params={"auth": token()}, json=data, timeout=15, allow_redirects=False)
-    require_firebase_success(r)
-
-
-# ---------------- Vision ----------------
-def cam_key(data):
-    """ต้องตรงกับ camKey() ใน dashboard.html: ts:ความยาว:ท้ายภาพ 24 ตัว
-    (ts เป็นวินาที ถ่ายต่อเนื่องอาจได้ ts ซ้ำ เลยใช้ ts อย่างเดียวไม่ได้)"""
-    img = data["img"]
-    ts = data.get("ts")
-    if isinstance(ts, float) and ts.is_integer():   # ให้เหมือน JS: 1795069482.0 -> 1795069482
-        ts = int(ts)
+# ==============================================================================
+# จัดการภาพและสมองกลตัดสินใจ (Sensor Fusion + State Machine)
+# ==============================================================================
+def make_cam_key(cam: dict[str, Any]) -> str:
+    img = cam.get("img", "")
+    ts = cam.get("ts", 0)
+    if not img:
+        return ""
     return f"{ts}:{len(img)}:{img[-24:]}"
 
 
-def decode_img(b64: str):
-    if b64.startswith("data:"):          # เผื่อมี prefix data:image/jpeg;base64,
-        b64 = b64.split(",", 1)[1]
-    buf = np.frombuffer(base64.b64decode(b64), np.uint8)
-    return cv2.imdecode(buf, cv2.IMREAD_COLOR)   # BGR
-
-
-def detect(img):
-    h, w = img.shape[:2]
-    r = model(img, conf=CONF_TH, verbose=False)[0]
-    best = None
-    for box in r.boxes:
-        name = model.names[int(box.cls)]
-        conf = float(box.conf)
-        if name not in TARGET_CLASSES:
-            continue
-        if best is None or conf > best["conf"]:
-            x1, y1, x2, y2 = map(float, box.xyxy[0])
-            best = {
-                "label": name,
-                "conf": round(conf, 3),
-                "bbox": [int(x1), int(y1), int(x2), int(y2)],
-                # ตำแหน่งกลางกล่องแบบ normalize -1..1 (0 = กลางภาพ) ใช้สั่งแขน/หุ่นหมุนได้เลย
-                "cx": round(((x1 + x2) / 2 / w) * 2 - 1, 3),
-                "cy": round(((y1 + y2) / 2 / h) * 2 - 1, 3),
-                # สัดส่วนพื้นที่กล่อง ใช้ประมาณระยะใกล้/ไกล
-                "area": round((x2 - x1) * (y2 - y1) / (w * h), 4),
-            }
-    return best, (w, h), r
-
-
-def process(data, key):
-    t0 = time.time()
-    img = decode_img(data["img"])
-    if img is None:
-        print("decode ไม่ได้")
-        return
-    best, (w, h), r = detect(img)
-    ts = data.get("ts")
-    result = {
-        "src_ts": ts,
-        "src_key": key,                       # ผูกกับภาพไหน
-        "found": best is not None,
-        "infer_ms": int((time.time() - t0) * 1000),
-        "img_w": w,
-        "img_h": h,
-        "done_at": int(time.time()),
-    }
-    if best:
-        result.update(best)
-    db_put("/vision/result", result)
-    print(time.strftime("%H:%M:%S"), "FOUND" if best else "-", best or "", f'{result["infer_ms"]}ms')
-
-    # ส่งภาพที่วาดกรอบแล้วกลับไปให้ dashboard โชว์
-    ok, jpg = cv2.imencode(".jpg", r.plot(), [cv2.IMWRITE_JPEG_QUALITY, 70])
-    if ok:
-        db_put("/vision/annotated", {"img": base64.b64encode(jpg).decode(), "ts": ts, "src_key": key})
-
-
-def main():
-    global API_KEY, DB_URL, EMAIL, PASSWORD, http, model
-    API_KEY, DB_URL, EMAIL, PASSWORD = load_firebase_config()
-    http = requests.Session()
+def decode_jpeg_b64(b64_str: str) -> Image.Image | None:
     try:
-        token()
-    except requests.RequestException as error:
-        raise SystemExit(firebase_error_message(error)) from None
+        if "," in b64_str:
+            b64_str = b64_str.split(",", 1)[1]
+        raw = base64.b64decode(b64_str)
+        return Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception as e:
+        print(f"[Decode Error] {e}")
+        return None
 
-    model = YOLO(MODEL_PATH)
-    model(np.zeros((480, 640, 3), np.uint8), verbose=False)   # warm-up: ภาพแรกจะได้ไม่ช้า
-    print("รอภาพใหม่ที่ camera/latest ... (Ctrl+C เพื่อหยุด)")
-    last_key, last_ts, n = None, object(), 0
+
+def encode_jpeg_b64(pil_img: Image.Image, quality: int = 75) -> str:
+    buf = io.BytesIO()
+    pil_img.save(buf, format="JPEG", quality=quality)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def get_fresh_ultrasonic(telemetry: Any) -> float | None:
+    """ดึงระยะ Ultrasonic (cm) เฉพาะข้อมูลที่ส่งมาใหม่ไม่เกิน 10 วินาที"""
+    if not isinstance(telemetry, dict):
+        return None
+    ts = telemetry.get("ts", 0)
+    dist = telemetry.get("ultrasonic_cm")
+    if isinstance(dist, (int, float)) and dist > 0 and (time.time() - ts) <= 10:
+        return float(dist)
+    return None
+
+
+def plan_smart_actions(cx: float, area: float, dist_cm: float | None) -> tuple[str, list[str], str]:
+    """
+    คืนค่า (state_name, action_list, reason)
+    ใช้คำสั่งจริงทั้งหมดจาก index.html:
+    - ฐานล้อ: forward, backward, spin_left, spin_right, slide_left, slide_right,
+             slide_front_left, slide_front_right, stop
+    - แขนกล: arm_open, arm_down, arm_close, arm_up
+    """
+    # 1. ประเมินระยะห่าง (ใช้ Ultrasonic ก่อนถ้ามี, ไม่งั้นใช้พื้นที่กรอบภาพ area)
+    if dist_cm is not None:
+        too_close = dist_cm < US_PICK_MIN_CM
+        in_pickup_range = US_PICK_MIN_CM <= dist_cm <= US_PICK_MAX_CM
+        range_info = f"US={dist_cm:.1f}cm"
+    else:
+        too_close = area > PICKUP_AREA_MAX
+        in_pickup_range = PICKUP_AREA_MIN <= area <= PICKUP_AREA_MAX
+        range_info = f"area={area:.4f}"
+
+    # 2. กรณีเข้าใกล้เกินไป -> ถอยหลังตรงเพื่อเปิดระยะให้แขนกลกางได้
+    if too_close:
+        return ("TOO_CLOSE", ["backward"], f"ใกล้เกินไป ({range_info}) -> ถอยจัดระยะ")
+
+    # 3. กรณีอยู่ในระยะคีบพอดีแล้ว
+    if in_pickup_range:
+        # ถ้ายังไม่ตรงกลางแป๊ะ ให้สไลด์ข้าง (Mecanum Strafe) ปรับตำแหน่งโดยไม่เสียระยะ
+        if cx < -CX_CENTER_TOL:
+            return ("FINE_ALIGN", ["slide_left"], f"ระยะได้แล้ว ({range_info}) แต่เบี้ยวซ้าย (cx={cx}) -> สไลด์ซ้าย")
+        if cx > CX_CENTER_TOL:
+            return ("FINE_ALIGN", ["slide_right"], f"ระยะได้แล้ว ({range_info}) แต่เบี้ยวขวา (cx={cx}) -> สไลด์ขวา")
+
+        # ตรงกลาง + ระยะพอดี -> สั่งชุดคำสั่งหยุดและหยิบอัตโนมัติ 5 จังหวะ!
+        pick_sequence = ["stop", "arm_open", "arm_down", "arm_close", "arm_up"]
+        return ("PICK_SEQUENCE", pick_sequence, f"ตรงเป้า ({range_info}, cx={cx}) -> หยุดและคีบอัตโนมัติ")
+
+    # 4. กรณียังอยู่ไกล (ต้องเคลื่อนที่เข้าหาเป้าหมาย)
+    if cx < -CX_SLIDE_TOL:
+        return ("TRACK_SPIN", ["spin_left"], f"เป้าหมายอยู่ซ้ายมาก (cx={cx}) -> หมุนตัวซ้าย")
+    if cx > CX_SLIDE_TOL:
+        return ("TRACK_SPIN", ["spin_right"], f"เป้าหมายอยู่ขวามาก (cx={cx}) -> หมุนตัวขวา")
+
+    if cx < -CX_CENTER_TOL:
+        return ("APPROACH_DIAG", ["slide_front_left"], f"เข้าหาเฉียงซ้าย (cx={cx}, {range_info})")
+    if cx > CX_CENTER_TOL:
+        return ("APPROACH_DIAG", ["slide_front_right"], f"เข้าหาเฉียงขวา (cx={cx}, {range_info})")
+
+    return ("APPROACH_FORWARD", ["forward"], f"ตรงกลางแล้ว เดินหน้าเข้าหา ({range_info})")
+
+
+def dispatch_actions(actions: list[str], label: str, state_name: str, now_sec: int) -> None:
+    for idx, act in enumerate(actions):
+        fb_post(
+            "/commands/pending",
+            {
+                "action": act,
+                "text": f"ai_{state_name.lower()}:{label}",
+                "source": "cloud_vision",
+                "ts": now_sec,
+            },
+        )
+        # เว้นจังหวะสั้นๆ ระหว่างชุดคำสั่งแขนกลเพื่อให้บอร์ด Gateway รับเรียงตามลำดับไม่ชนกัน
+        if idx < len(actions) - 1:
+            time.sleep(0.35)
+
+
+def main() -> None:
+    model_file = Path(MODEL_PATH)
+    if not model_file.exists():
+        raise FileNotFoundError(f"ไม่พบไฟล์โมเดล: {model_file.resolve()}")
+
+    print(f"[Cloud Worker] กำลังโหลดโมเดล {model_file}...")
+    model = YOLO(str(model_file))
+    print(f"[Cloud Worker] พร้อมทำงาน! Classes: {model.names}")
+
+    last_cam_key = ""
+    last_cmd_ts = 0.0
+    holding_until = 0.0  # หน่วงเวลาหลังสั่งคีบเสร็จ ป้องกันสั่งคีบซ้ำทันที
+    lost_frames = 0
+
     while True:
         try:
-            # เช็กแค่ ts ก่อน (เบามาก) ถ้าเปลี่ยนค่อยโหลดภาพเต็ม
-            # ts ซ้ำได้ถ้าถ่ายในวินาทีเดียวกัน -> ทุก ๆ 4 รอบโหลดภาพเต็มเช็กเผื่อ
-            ts = db_get("/camera/latest/ts")
-            n += 1
-            if ts != last_ts or n % 4 == 0:
-                data = db_get("/camera/latest")
-                if data and data.get("img"):
-                    last_ts = data.get("ts")
-                    key = cam_key(data)
-                    if key != last_key:          # ภาพใหม่เท่านั้น
-                        last_key = key
-                        process(data, key)
-        except requests.RequestException as error:
-            print(firebase_error_message(error))
-            time.sleep(2)
-        time.sleep(POLL_SEC)
+            cam = fb_get("/camera/latest")
+            if isinstance(cam, dict) and cam.get("img"):
+                src_key = make_cam_key(cam)
+
+                if src_key and src_key != last_cam_key:
+                    t0 = time.perf_counter()
+                    pil_img = decode_jpeg_b64(cam["img"])
+
+                    if pil_img is not None:
+                        w, h = pil_img.size
+                        img_np = np.array(pil_img)
+
+                        results = model.predict(
+                            source=img_np, conf=CONF_THRESHOLD, verbose=False
+                        )
+                        infer_ms = round((time.perf_counter() - t0) * 1000, 1)
+
+                        best_det = None
+                        annotated = pil_img.copy()
+                        draw = ImageDraw.Draw(annotated)
+
+                        for box in results[0].boxes:
+                            cls_id = int(box.cls[0].item())
+                            conf = float(box.conf[0].item())
+                            x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
+                            label = model.names.get(cls_id, str(cls_id))
+
+                            draw.rectangle([x1, y1, x2, y2], outline=(16, 185, 129), width=3)
+                            text_y = max(4, y1 - 16)
+                            draw.rectangle(
+                                [x1, text_y, x1 + len(label) * 7 + 42, text_y + 16],
+                                fill=(16, 185, 129),
+                            )
+                            draw.text(
+                                (x1 + 3, text_y + 2),
+                                f"{label} {int(conf * 100)}%",
+                                fill=(255, 255, 255),
+                            )
+
+                            cx = round(((x1 + x2) / 2.0 - (w / 2.0)) / (w / 2.0), 3)
+                            cy = round(((y1 + y2) / 2.0 - (h / 2.0)) / (h / 2.0), 3)
+                            area = round(((x2 - x1) * (y2 - y1)) / float(w * h), 4)
+
+                            if best_det is None or conf > best_det["conf"]:
+                                best_det = {
+                                    "found": True,
+                                    "label": label,
+                                    "conf": round(conf, 3),
+                                    "cx": cx,
+                                    "cy": cy,
+                                    "area": area,
+                                }
+
+                        now_sec = int(time.time())
+                        telemetry = fb_get(f"/telemetry/latest/{TELEMETRY_NODE_ID}")
+                        dist_cm = get_fresh_ultrasonic(telemetry)
+
+                        if best_det is None:
+                            lost_frames += 1
+                            det_payload = {
+                                "found": False,
+                                "state": "SEARCHING" if AUTO_SEARCH_ENABLED else "IDLE",
+                                "infer_ms": infer_ms,
+                                "done_at": now_sec,
+                                "src_key": src_key,
+                            }
+                        else:
+                            lost_frames = 0
+                            state_name, actions, reason = plan_smart_actions(
+                                best_det["cx"], best_det["area"], dist_cm
+                            )
+                            det_payload = {
+                                **best_det,
+                                "state": state_name,
+                                "planned_actions": actions,
+                                "reason": reason,
+                                "ultrasonic_cm": dist_cm,
+                                "infer_ms": infer_ms,
+                                "done_at": now_sec,
+                                "src_key": src_key,
+                            }
+
+                        fb_put("/vision/result", det_payload)
+
+                        ann_b64 = encode_jpeg_b64(annotated)
+                        if ann_b64:
+                            fb_put(
+                                "/vision/annotated",
+                                {
+                                    "img": ann_b64,
+                                    "src_key": src_key,
+                                    "ts": now_sec,
+                                },
+                            )
+
+                        # ตรวจสอบความปลอดภัย (E-Stop) ก่อนส่งคำสั่งทุกครั้ง
+                        gw_status = fb_get("/status/gateway")
+                        is_estop = isinstance(gw_status, dict) and bool(gw_status.get("estop"))
+
+                        now_mono = time.time()
+                        if AUTO_CONTROL_ENABLED and not is_estop and now_mono >= holding_until:
+                            if best_det is not None and (now_mono - last_cmd_ts) >= CMD_COOLDOWN_SEC:
+                                state_name = det_payload["state"]
+                                actions = det_payload["planned_actions"]
+                                dispatch_actions(actions, best_det["label"], state_name, now_sec)
+                                last_cmd_ts = time.time()
+
+                                if state_name == "PICK_SEQUENCE":
+                                    # พัก 6 วินาทีหลังสั่งคีบเสร็จ เพื่อให้แขนกลทำงานครบและไม่คีบซ้ำ
+                                    holding_until = time.time() + 6.0
+                                    print(f"[AI PICK] {det_payload['reason']} -> ส่งชุดคำสั่ง {actions} (พัก 6 วิ)")
+                                else:
+                                    print(f"[AI Action] {det_payload['reason']} -> {actions[0]}")
+
+                            elif (
+                                best_det is None
+                                and AUTO_SEARCH_ENABLED
+                                and lost_frames >= 3
+                                and (now_mono - last_cmd_ts) >= 1.5
+                            ):
+                                dispatch_actions(["spin_right"], "search", "SEARCHING", now_sec)
+                                last_cmd_ts = time.time()
+                                print("[AI Search] ไม่พบเป้าหมาย -> หมุนหา (spin_right)")
+                        else:
+                            print(f"[AI Processed] found={det_payload['found']} ({infer_ms} ms)")
+
+                        push_second_cloud(det_payload)
+                        last_cam_key = src_key
+
+        except Exception as e:
+            print(f"[Loop Error] {e}")
+
+        time.sleep(POLL_INTERVAL_SEC)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("หยุดแล้ว")
+    main()

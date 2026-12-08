@@ -5,6 +5,8 @@
 #   2) auto pick / obstacle / grab-now scenarios
 # Needs: g++ (C++17), python3, git.  Usage: autoPilot/tests/firmware_sim/run.sh
 set -e
+# what the friend's commands are compared against (after merging: BASE=<commit before auto pick>)
+BASE=${BASE:-main}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 SK="$ROOT/main_wheel_servo_sensor_firebase"
@@ -28,7 +30,7 @@ SECRETS
 prep "$SK/main_wheel_servo_sensor_firebase.ino" "$B/branch.cpp"
 CXX="g++ -std=gnu++17 -O1 -w -I $HERE/stubs -I $HERE -I $SK -I $B"
 $CXX -DSKETCH_FILE='"branch.cpp"' -DHAS_AUTO=1 "$HERE/driver.cpp" -o "$B/sim_branch"
-if git -C "$ROOT" show main:main_wheel_servo_sensor_firebase/main_wheel_servo_sensor_firebase.ino > "$B/main.ino" 2>/dev/null; then
+if git -C "$ROOT" show "$BASE":main_wheel_servo_sensor_firebase/main_wheel_servo_sensor_firebase.ino > "$B/main.ino" 2>/dev/null; then
   prep "$B/main.ino" "$B/main.cpp"
   $CXX -DSKETCH_FILE='"main.cpp"' "$HERE/driver.cpp" -o "$B/sim_main"
   mkdir -p "$B/m" "$B/b"

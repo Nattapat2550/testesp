@@ -399,7 +399,7 @@
     </div>
 
     <div class="section-divider">
-      <h2>Active Sensor Nodes</h2>
+      <h2>Active Sensor Nodes (Locked Layout)</h2>
     </div>
     <div class="grid" id="nodes"></div>
 
@@ -474,15 +474,8 @@ async function refreshToken() {
 }
 async function ensureToken() { if (!idToken || Date.now() > tokenExp) await refreshToken(); }
 
-function getDatabaseBaseUrl() {
-  const url = CONFIG.DB_URL.trim();
-  let end = url.length;
-  while (end > 0 && url[end - 1] === "/") end--;
-  return url.slice(0, end);
-}
-
 async function dbGet(path, extra) {
-  const base = getDatabaseBaseUrl();
+  const base = CONFIG.DB_URL.trim().replace(/\/+$/, "");
   for (let attempt = 0; attempt < 2; attempt++) {
     await ensureToken();
     const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken) + (extra ? "&" + extra : ""));
@@ -493,7 +486,7 @@ async function dbGet(path, extra) {
 }
 
 async function dbPost(path, body) {
-  const base = getDatabaseBaseUrl();
+  const base = CONFIG.DB_URL.trim().replace(/\/+$/, "");
   for (let attempt = 0; attempt < 2; attempt++) {
     await ensureToken();
     const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken),
@@ -517,7 +510,6 @@ $("logout").onclick = () => { AUTO.on = false; store.del("rt"); idToken = ""; sh
 
 /* ---------- ปุ่มสั่งถ่ายภาพ ESP32-CAM ---------- */
 let lastCamKey = "";
-// ts เป็นวินาที ถ้าถ่ายถี่ ๆ อาจได้ ts ซ้ำ จึงใช้ ts + ความยาว + ท้ายภาพ เป็นตัวบอกว่า "ภาพใหม่"
 function camKey(cam) { return cam && cam.img ? cam.ts + ":" + cam.img.length + ":" + cam.img.slice(-24) : ""; }
 
 async function sendCapture(text) {
@@ -543,17 +535,13 @@ $("snapBtn").onclick = async () => {
   }
 };
 
-/* ---------- โหมดถ่ายต่อเนื่อง ----------
-   ส่งคำสั่งถ่าย -> รอจนภาพใหม่มาถึง (หรือหมดเวลา) -> พักนิดหนึ่ง -> ถ่ายใหม่
-   มีคำสั่งค้างทีละ 1 อันเท่านั้น จะได้ไม่ท่วมคิว commands/pending */
+/* ---------- โหมดถ่ายต่อเนื่อง ---------- */
 const AUTO = { on: false, gapMs: 0, timeoutMs: 4000, pollMs: 250 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// เช็กว่าภาพใหม่มาหรือยัง แบบเบา ๆ: ขอแค่ ts (ไม่โหลดภาพ) ถ้า ts เปลี่ยนค่อยโหลดภาพเต็ม
 async function camChanged(beforeTs, beforeKey) {
   const ts = await dbGet("/camera/latest/ts");
   if (ts !== beforeTs) return true;
-  // ts ซ้ำได้ถ้าถ่ายภายในวินาทีเดียวกัน -> ทุก ๆ 4 รอบเช็กภาพเต็มเผื่อไว้
   camChanged.n = (camChanged.n || 0) + 1;
   if (camChanged.n % 4 === 0) {
     const cam = await dbGet("/camera/latest");
@@ -609,7 +597,6 @@ function renderCamera(cam, ann) {
   if (!cam || !cam.img) return;
   const key = camKey(cam);
   const imgEl = $("camImg");
-  // ถ้ามีภาพที่ model วาดกรอบแล้ว และเป็นของภาพล่าสุด -> โชว์ภาพมีกรอบแทน
   const annOk = ann && ann.img && ann.src_key === key;
   const showKey = key + (annOk ? ":ann" : "");
   if (showKey !== imgEl.dataset.key) {
@@ -641,17 +628,24 @@ function renderDetection(det) {
   }
 }
 
-/* ---------- แสดงผล ---------- */
-const LABELS = {
-  ultrasonic_cm: ["ระยะ Ultrasonic", "cm"],
-  pitch_deg:     ["มุมเอียง Pitch", "°"],
-  roll_deg:      ["มุมเอียง Roll", "°"],
-  temp_c:        ["อุณหภูมิ (KY-013)", "°C"],
-  ldr_raw:       ["ความเข้มแสง (KY-018)", ""],
-};
+/* ---------- ล็อกโครงสร้างเซนเซอร์ทั้งหมด (Locked Sensor Schema) ---------- */
+const FIXED_METRICS = [
+  { key: "ultrasonic_cm", label: "ระยะ Ultrasonic",          unit: "cm" },
+  { key: "pitch_deg",     label: "มุมเอียง Pitch",           unit: "°"  },
+  { key: "roll_deg",      label: "มุมเอียง Roll",            unit: "°"  },
+  { key: "temp_c",        label: "อุณหภูมิ (KY-013)",        unit: "°C" },
+  { key: "ldr_raw",       label: "ความเข้มแสง (KY-018)",    unit: ""   },
+  { key: "hw485_a0",      label: "เสียง Analog (HW-485 A0)", unit: ""   },
+  { key: "hw485_d0",      label: "เสียง Digital (HW-485 D0)",unit: ""   },
+];
+const LABELS = Object.fromEntries(FIXED_METRICS.map(m => [m.key, [m.label, m.unit]]));
+const FIXED_KEYS = new Set(FIXED_METRICS.map(m => m.key));
 const TELEMETRY_NODE_ID = "robot_main";
 const HIDDEN_KEYS = new Set(["node_id", "ts", "seq"]);
 const now = () => Date.now() / 1000;
+
+// เก็บค่าล่าสุดของแต่ละเซนเซอร์ไว้ใน Cache เพื่อป้องกันแถวหายเวลาบางรอบส่งข้อมูลมาไม่ครบ
+const lastKnownSensors = {};
 
 function ageInfo(ts, okLimit, warnLimit) {
   if (!ts) return { text: "ไม่มีข้อมูล", cls: "bad" };
@@ -707,41 +701,80 @@ function renderAck(ack) {
 
 function renderNodes(latest) {
   const grid = $("nodes"); grid.textContent = "";
-  const ids = Object.keys(latest || {}).sort();
-  if (!ids.length) { grid.appendChild(el("div", "card", "ยังไม่มีข้อมูลเซนเซอร์จาก Node")); return; }
+  const ids = Object.keys(latest || {}).length ? Object.keys(latest).sort() : [TELEMETRY_NODE_ID];
+
   ids.forEach(id => {
-    const d = latest[id] || {};
+    const d = (latest && latest[id]) || {};
+    if (!lastKnownSensors[id]) lastKnownSensors[id] = {};
+
+    // อัปเดตค่าล่าสุดลง Cache เฉพาะตัวที่มีค่าส่งมาในรอบนี้ (ไม่เป็น null/NaN)
+    Object.keys(d).forEach(k => {
+      if (!HIDDEN_KEYS.has(k) && d[k] !== null && d[k] !== undefined && !Number.isNaN(d[k])) {
+        lastKnownSensors[id][k] = { val: d[k], ts: d.ts || now() };
+      }
+    });
+
     const a = ageInfo(d.ts, 15, 40);
     const card = el("div", "card");
     const t = el("div", "title");
     t.appendChild(el("span", "", id));
     t.appendChild(el("span", "badge " + a.cls, a.text));
     card.appendChild(t);
-    Object.keys(d).filter(k => !HIDDEN_KEYS.has(k)).forEach(k => {
-      const [label, unit] = LABELS[k] || [k, ""];
-      addRow(card, label, fmt(d[k]) + (unit ? " " + unit : ""));
+
+    // 1. วาดแถวตามรายการที่ล็อกไว้ครบทั้ง 7 ตัวเสมอ
+    FIXED_METRICS.forEach(({ key, label, unit }) => {
+      const liveVal = d[key];
+      const hasLive = liveVal !== null && liveVal !== undefined && !Number.isNaN(liveVal);
+
+      if (hasLive) {
+        addRow(card, label, fmt(liveVal) + (unit ? " " + unit : ""));
+      } else if (lastKnownSensors[id][key]) {
+        // รอบนี้ค่าหาย แต่เคยมีค่าก่อนหน้า -> โชว์ค่าเดิมพร้อมป้ายกำกับ (ค่าค้าง)
+        const cached = lastKnownSensors[id][key];
+        addRow(card, label, fmt(cached.val) + (unit ? " " + unit : "") + " (ค่าค้าง)", "warn");
+      } else {
+        // ยังไม่เคยได้รับค่านี้เลย -> โชว์ว่าไม่มีสัญญาณ ไม่ซ่อนแถว
+        addRow(card, label, "— (ไม่มีสัญญาณ)", "bad");
+      }
     });
-    if (d.seq !== undefined) addRow(card, "Sequence (seq)", "#" + fmt(d.seq));
+
+    // 2. เผื่อมีเซนเซอร์เสริมตัวอื่นส่งเข้ามาเพิ่มเติมในอนาคต ให้ต่อท้ายให้อัตโนมัติ
+    Object.keys(d)
+      .filter(k => !HIDDEN_KEYS.has(k) && !FIXED_KEYS.has(k))
+      .sort()
+      .forEach(k => {
+        addRow(card, k, fmt(d[k]));
+      });
+
+    addRow(card, "Sequence (seq)", d.seq !== undefined ? "#" + fmt(d.seq) : "—");
     grid.appendChild(card);
   });
 }
 
 function syncSelectors(latest) {
   const selNode = $("selNode"), selMetric = $("selMetric");
-  const ids = Object.keys(latest || {}).sort();
+  const ids = Object.keys(latest || {}).length ? Object.keys(latest).sort() : [TELEMETRY_NODE_ID];
   const curNode = selNode.value;
   if (selNode.options.length !== ids.length || ids.some((id, i) => selNode.options[i].value !== id)) {
     selNode.textContent = "";
     ids.forEach(id => { const o = el("option", "", id); o.value = id; selNode.appendChild(o); });
     if (ids.includes(curNode)) selNode.value = curNode;
   }
-  const node = latest[selNode.value] || {};
-  const keys = Object.keys(node).filter(k => !HIDDEN_KEYS.has(k) && typeof node[k] === "number");
+
+  // ล็อกตัวเลือก Metric ในกราฟให้มีครบทุกตัวเสมอ + เพิ่มตัวเสริมถ้ามี
+  const node = (latest && latest[selNode.value]) || {};
+  const extraKeys = Object.keys(node).filter(k => !HIDDEN_KEYS.has(k) && !FIXED_KEYS.has(k) && typeof node[k] === "number");
+  const allMetricKeys = [...FIXED_METRICS.map(m => m.key), ...extraKeys];
+
   const curMetric = selMetric.value;
-  if (selMetric.options.length !== keys.length || keys.some((k, i) => selMetric.options[i].value !== k)) {
+  if (selMetric.options.length !== allMetricKeys.length || allMetricKeys.some((k, i) => selMetric.options[i].value !== k)) {
     selMetric.textContent = "";
-    keys.forEach(k => { const o = el("option", "", (LABELS[k] || [k])[0]); o.value = k; selMetric.appendChild(o); });
-    if (keys.includes(curMetric)) selMetric.value = curMetric;
+    allMetricKeys.forEach(k => {
+      const o = el("option", "", (LABELS[k] || [k])[0]);
+      o.value = k;
+      selMetric.appendChild(o);
+    });
+    if (allMetricKeys.includes(curMetric)) selMetric.value = curMetric;
   }
 }
 
@@ -841,7 +874,7 @@ async function tick() {
     ]);
     latestCache = robotLatest && typeof robotLatest === "object"
       ? { [TELEMETRY_NODE_ID]: robotLatest }
-      : {};
+      : { [TELEMETRY_NODE_ID]: {} };
     renderStatus(status);
     renderAck(ack);
     renderCamera(cam, ann);

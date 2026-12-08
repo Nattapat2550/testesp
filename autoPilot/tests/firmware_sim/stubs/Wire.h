@@ -2,7 +2,7 @@
 #include <Arduino.h>
 struct TwoWire {
   int left = 0;
-  void begin(int, int) {}
+  bool begin(int, int) { return true; }
   void beginTransmission(int) {}
   void write(int) {}
   int endTransmission(bool = true) { return 0; }

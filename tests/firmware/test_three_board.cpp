@@ -47,6 +47,41 @@ static Packet environment(const Packet& robot) {
   return env;
 }
 
+static void autoPickPackets() {
+  assert(parseAction("auto_pick") == AutoPick && parseAction("capture") == Capture && AutoPick > Capture);
+  const Packet robot = robotTelemetry();
+  Packet command = environment(robot), unused;
+  command.kind = Command;
+  command.flags = 0;
+  command.a = command.b = 0;
+  command.code = AutoPick;
+  assert(transfer(command, Gateway).code == AutoPick);
+  uint8_t bytes[WireSize];
+  command.code = Capture;  // Capture stays on the gateway.
+  encode(command, bytes);
+  assert(!decode(bytes, sizeof(bytes), Gateway, unused));
+
+  Packet asking = robot;
+  asking.flags |= WantFrame | AutoActive;
+  asking.code = 9;
+  assert(transfer(asking, Robot).code == 9);
+  asking.code = 0;
+  encode(asking, bytes);
+  assert(!decode(bytes, sizeof(bytes), Robot, unused));
+
+  Packet target = environment(robot);
+  target.kind = Target;
+  target.flags = First;
+  target.seq = 9;
+  target.a = -0.5f;
+  target.b = 0.25f;
+  target.c = 0;
+  assert(transfer(target, Gateway).a == -0.5f);
+  target.a = 1.5f;
+  encode(target, bytes);
+  assert(!decode(bytes, sizeof(bytes), Gateway, unused));
+}
+
 static void packetsAndReplay() {
   const Packet sent = robotTelemetry();
   const Packet robot = transfer(sent, Robot);
@@ -172,6 +207,7 @@ static void cameraAndUpload() {
 }
 
 int main() {
+  autoPickPackets();
   packetsAndReplay();
   cameraAndUpload();
   std::puts("Passed three-board protocol, lease, command ACK, UART framing, and upload failure tests.");
