@@ -474,8 +474,15 @@ async function refreshToken() {
 }
 async function ensureToken() { if (!idToken || Date.now() > tokenExp) await refreshToken(); }
 
+function firebaseBaseUrl() {
+  const url = CONFIG.DB_URL.trim();
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") end--;
+  return url.slice(0, end);
+}
+
 async function dbGet(path, extra) {
-  const base = CONFIG.DB_URL.trim().replace(/\/+$/, "");
+  const base = firebaseBaseUrl();
   for (let attempt = 0; attempt < 2; attempt++) {
     await ensureToken();
     const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken) + (extra ? "&" + extra : ""));
@@ -486,7 +493,7 @@ async function dbGet(path, extra) {
 }
 
 async function dbPost(path, body) {
-  const base = CONFIG.DB_URL.trim().replace(/\/+$/, "");
+  const base = firebaseBaseUrl();
   for (let attempt = 0; attempt < 2; attempt++) {
     await ensureToken();
     const r = await fetch(base + path + ".json?auth=" + encodeURIComponent(idToken),
