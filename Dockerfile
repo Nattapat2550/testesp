@@ -1,20 +1,18 @@
 FROM python:3.11-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    YOLO_CONFIG_DIR=/tmp/Ultralytics
-
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgl1 \
-    libglib2.0-0 \
-    && rm -rf /var/lib/apt/lists/*
+# ติดตั้ง dependencies ตามเดิม (ต้องทำตอนยังเป็น root)
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
-COPY requirements.lock .
-RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r requirements.lock
+# 1. สร้าง user ใหม่ชื่อ appuser (non-root) และกำหนดสิทธิ์โฟลเดอร์ /app
+RUN useradd --create-home --shell /bin/bash appuser \
+    && chown -R appuser:appuser /app
 
-COPY best.pt .
-COPY vision_worker.py firebase_http.py ./
+COPY --chown=appuser:appuser . .
+
+# 2. สลับไปใช้งาน appuser แทน root
+USER appuser
 
 CMD ["python", "vision_worker.py"]
