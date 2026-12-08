@@ -88,6 +88,8 @@ All three sketches compiled and linked against Arduino-ESP32 3.3.12. The existin
 - `tests/firmware/` contains `test_three_board.cpp`, `test_source_contract.py` and `test_consumers.js`.
 - `docs/three-board-integration.md` is this guide.
 
+The web consumer test requires Chrome, Chromium, or Microsoft Edge installed in its standard system location.
+
 ```sh
 g++ -std=c++11 -Wall -Wextra -Werror -Iarduino/libraries/TestEspProtocol/src tests/firmware/test_three_board.cpp -o /tmp/test-three-board
 /tmp/test-three-board
