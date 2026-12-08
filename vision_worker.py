@@ -3,24 +3,22 @@ import io
 import json
 import os
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
+from PIL import Image, ImageDraw
 from ultralytics import YOLO
 
 # ==============================================================================
-# การตั้งค่าผ่าน Environment Variables (ตั้งค่าในหน้าเว็บ Render / Cloud)
+# การตั้งค่าผ่าน Environment Variables บน Railway
 # ==============================================================================
 FIREBASE_DB_URL = os.getenv(
     "FIREBASE_DB_URL",
     "https://your-project-id-default-rtdb.asia-southeast1.firebasedatabase.app",
 ).rstrip("/")
-# ใส่ Firebase Database Secret หรือ Web API Key + Email/Password เพื่อขอ idToken อัตโนมัติ
 FIREBASE_AUTH_TOKEN = os.getenv("FIREBASE_AUTH_TOKEN", "")
 FIREBASE_API_KEY = os.getenv("FIREBASE_API_KEY", "")
 FIREBASE_EMAIL = os.getenv("FIREBASE_EMAIL", "")
@@ -30,16 +28,12 @@ MODEL_PATH = os.getenv("YOLO_MODEL_PATH", "best.pt")
 CONF_THRESHOLD = float(os.getenv("YOLO_CONF_THRESHOLD", "0.45"))
 POLL_INTERVAL_SEC = float(os.getenv("POLL_INTERVAL_SEC", "0.5"))
 
-# เปิด/ปิด การส่งคำสั่งขับเคลื่อนหุ่นยนต์อัตโนมัติเมื่อเจอเป้าหมาย (true/false)
 AUTO_CONTROL_ENABLED = os.getenv("AUTO_CONTROL_ENABLED", "true").lower() == "true"
-# ขนาดพื้นที่กรอบ (area ratio) ที่ถือว่าหุ่นยนต์เข้าใกล้เป้าหมายพอที่จะสั่งหยิบแล้ว
 PICKUP_AREA_THRESHOLD = float(os.getenv("PICKUP_AREA_THRESHOLD", "0.18"))
-
-# (ตัวเลือกเสริม) URL สำหรับส่งข้อมูลขึ้น Cloud แห่งที่ 2 เช่น ThingSpeak หรือ Google Apps Script
 SECOND_CLOUD_WEBHOOK = os.getenv("SECOND_CLOUD_WEBHOOK", "")
 
 # ==============================================================================
-# ระบบจัดการ Firebase Auth Token อัตโนมัติ (รองรับทั้ง Secret และ Email/Pass)
+# ระบบจัดการ Firebase Auth Token อัตโนมัติ
 # ==============================================================================
 _cached_id_token: str = ""
 _token_expires_at: float = 0.0
@@ -132,7 +126,6 @@ def fb_post(path: str, data: dict[str, Any]) -> bool:
 
 
 def push_second_cloud(summary: dict[str, Any]) -> None:
-    """ส่งข้อมูลดิบ/ผลลัพธ์ขึ้น Cloud แห่งที่ 2 (ตามเกณฑ์ Multi-Cloud Storage)"""
     if not SECOND_CLOUD_WEBHOOK:
         return
     try:
@@ -149,10 +142,9 @@ def push_second_cloud(summary: dict[str, Any]) -> None:
 
 
 # ==============================================================================
-# ฟังก์ชันประมวลผลภาพและตัดสินใจสั่งการหุ่นยนต์
+# ฟังก์ชันจัดการภาพด้วย Pillow (ไม่ใช้ cv2 จึงไม่ติด Error libGL.so.1)
 # ==============================================================================
 def make_cam_key(cam: dict[str, Any]) -> str:
-    """สร้าง Key เฉพาะของภาพให้ตรงกับฟังก์ชัน camKey() ใน dashboard.html"""
     img = cam.get("img", "")
     ts = cam.get("ts", 0)
     if not img:
@@ -160,37 +152,30 @@ def make_cam_key(cam: dict[str, Any]) -> str:
     return f"{ts}:{len(img)}:{img[-24:]}"
 
 
-def decode_jpeg_b64(b64_str: str) -> np.ndarray | None:
+def decode_jpeg_b64(b64_str: str) -> Image.Image | None:
     try:
         if "," in b64_str:
             b64_str = b64_str.split(",", 1)[1]
         raw = base64.b64decode(b64_str)
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        return Image.open(io.BytesIO(raw)).convert("RGB")
     except Exception as e:
         print(f"[Decode Error] {e}")
         return None
 
 
-def encode_jpeg_b64(bgr_img: np.ndarray, quality: int = 75) -> str:
-    ok, buf = cv2.imencode(".jpg", bgr_img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
-    if not ok:
-        return ""
-    return base64.b64encode(buf.tobytes()).decode("ascii")
+def encode_jpeg_b64(pil_img: Image.Image, quality: int = 75) -> str:
+    buf = io.BytesIO()
+    pil_img.save(buf, format="JPEG", quality=quality)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def decide_robot_action(cx: float, area: float) -> str:
-    """
-    ตัดสินใจเลือกคำสั่งให้ตรงกับ COMMANDS ใน index.html:
-    - cx อยู่ในช่วง [-1.0, 1.0] (ลบ=ซ้าย, บวก=ขวา)
-    - area คือสัดส่วนพื้นที่กรอบเทียบกับภาพทั้งหมด [0.0, 1.0]
-    """
     if cx < -0.20:
         return "turn_front_left"
     if cx > 0.20:
         return "turn_front_right"
     if area >= PICKUP_AREA_THRESHOLD:
-        return "arm_close"  # เข้าใกล้พอแล้ว สั่งกริปเปอร์คีบวัตถุ
+        return "arm_close"
     return "forward"
 
 
@@ -214,17 +199,20 @@ def main() -> None:
 
                 if src_key and src_key != last_cam_key:
                     t0 = time.perf_counter()
-                    frame = decode_jpeg_b64(cam["img"])
+                    pil_img = decode_jpeg_b64(cam["img"])
 
-                    if frame is not None:
-                        h, w = frame.shape[:2]
+                    if pil_img is not None:
+                        w, h = pil_img.size
+                        img_np = np.array(pil_img)
+
                         results = model.predict(
-                            source=frame, conf=CONF_THRESHOLD, verbose=False
+                            source=img_np, conf=CONF_THRESHOLD, verbose=False
                         )
                         infer_ms = round((time.perf_counter() - t0) * 1000, 1)
 
                         best_det = None
-                        annotated = frame.copy()
+                        annotated = pil_img.copy()
+                        draw = ImageDraw.Draw(annotated)
 
                         for box in results[0].boxes:
                             cls_id = int(box.cls[0].item())
@@ -232,19 +220,19 @@ def main() -> None:
                             x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
                             label = model.names.get(cls_id, str(cls_id))
 
-                            # วาดกรอบลงบนภาพสำหรับส่งกลับไปโชว์บน Dashboard
-                            cv2.rectangle(annotated, (x1, y1), (x2, y2), (16, 185, 129), 2)
-                            cv2.putText(
-                                annotated,
+                            # วาดกรอบสี่เหลี่ยมสีเขียวและป้ายชื่อด้วย Pillow
+                            draw.rectangle([x1, y1, x2, y2], outline=(16, 185, 129), width=3)
+                            text_y = max(4, y1 - 16)
+                            draw.rectangle(
+                                [x1, text_y, x1 + len(label) * 7 + 42, text_y + 16],
+                                fill=(16, 185, 129),
+                            )
+                            draw.text(
+                                (x1 + 3, text_y + 2),
                                 f"{label} {int(conf * 100)}%",
-                                (x1, max(18, y1 - 6)),
-                                cv2.FONT_HERSHEY_SIMPLEX,
-                                0.55,
-                                (16, 185, 129),
-                                2,
+                                fill=(255, 255, 255),
                             )
 
-                            # คำนวณพิกัดกึ่งกลางแบบ Normalize (-1.0 ถึง +1.0)
                             cx = round(((x1 + x2) / 2.0 - (w / 2.0)) / (w / 2.0), 3)
                             cy = round(((y1 + y2) / 2.0 - (h / 2.0)) / (h / 2.0), 3)
                             area = round(((x2 - x1) * (y2 - y1)) / float(w * h), 4)
@@ -275,10 +263,8 @@ def main() -> None:
                                 "src_key": src_key,
                             }
 
-                        # 1. อัปเดตผลลัพธ์ลง /vision/result (ตรงกับ renderDetection ใน dashboard.html)
                         fb_put("/vision/result", det_payload)
 
-                        # 2. อัปเดตภาพที่มีกรอบลง /vision/annotated (ตรงกับ renderCamera ใน dashboard.html)
                         ann_b64 = encode_jpeg_b64(annotated)
                         if ann_b64:
                             fb_put(
@@ -290,7 +276,6 @@ def main() -> None:
                                 },
                             )
 
-                        # 3. ตัดสินใจส่งคำสั่งควบคุมหุ่นยนต์เข้า /commands/pending
                         if (
                             AUTO_CONTROL_ENABLED
                             and best_det is not None
@@ -315,7 +300,6 @@ def main() -> None:
                                 f"[AI Processed] found={det_payload['found']} ({infer_ms} ms)"
                             )
 
-                        # 4. ส่งข้อมูลสรุปขึ้น Cloud แห่งที่ 2 (ถ้าตั้งค่า Webhook ไว้)
                         push_second_cloud(det_payload)
                         last_cam_key = src_key
 
