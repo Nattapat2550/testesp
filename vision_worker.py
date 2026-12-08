@@ -26,10 +26,25 @@ FIREBASE_PASSWORD = os.getenv("FIREBASE_PASSWORD", "")
 
 MODEL_PATH = os.getenv("YOLO_MODEL_PATH", "best.pt")
 CONF_THRESHOLD = float(os.getenv("YOLO_CONF_THRESHOLD", "0.45"))
-POLL_INTERVAL_SEC = float(os.getenv("POLL_INTERVAL_SEC", "0.5"))
+POLL_INTERVAL_SEC = float(os.getenv("POLL_INTERVAL_SEC", "0.35"))
 
 AUTO_CONTROL_ENABLED = os.getenv("AUTO_CONTROL_ENABLED", "true").lower() == "true"
-PICKUP_AREA_THRESHOLD = float(os.getenv("PICKUP_AREA_THRESHOLD", "0.18"))
+AUTO_SEARCH_ENABLED = os.getenv("AUTO_SEARCH_ENABLED", "false").lower() == "true"
+TELEMETRY_NODE_ID = os.getenv("TELEMETRY_NODE_ID", "robot_main")
+
+# เกณฑ์ระยะจาก Ultrasonic (หน่วย cm — ใช้เมื่อบอร์ดส่งค่าเข้ามาสดไม่เกิน 10 วินาที)
+US_PICK_MIN_CM = float(os.getenv("US_PICK_MIN_CM", "10.0"))
+US_PICK_MAX_CM = float(os.getenv("US_PICK_MAX_CM", "18.0"))
+
+# เกณฑ์สำรองจากขนาดกรอบภาพ (ใช้เมื่อไม่มีค่า Ultrasonic หรือเทสต์ผ่าน Mock Webcam)
+PICKUP_AREA_MIN = float(os.getenv("PICKUP_AREA_MIN", "0.045"))
+PICKUP_AREA_MAX = float(os.getenv("PICKUP_AREA_MAX", "0.22"))
+
+# เกณฑ์จัดแนวแกน X (-1.0 ซ้ายสุด ถึง +1.0 ขวาสุด)
+CX_CENTER_TOL = float(os.getenv("CX_CENTER_TOL", "0.14"))     # ตรงกลางพร้อมคีบ/เดินตรง
+CX_SLIDE_TOL = float(os.getenv("CX_SLIDE_TOL", "0.35"))       # เอียงปานกลาง -> สไลด์ข้าง/เฉียง
+CMD_COOLDOWN_SEC = float(os.getenv("CMD_COOLDOWN_SEC", "0.75"))
+
 SECOND_CLOUD_WEBHOOK = os.getenv("SECOND_CLOUD_WEBHOOK", "")
 
 # ==============================================================================
@@ -41,13 +56,10 @@ _token_expires_at: float = 0.0
 
 def get_auth_token() -> str:
     global _cached_id_token, _token_expires_at
-
     if FIREBASE_AUTH_TOKEN:
         return FIREBASE_AUTH_TOKEN
-
     if not (FIREBASE_API_KEY and FIREBASE_EMAIL and FIREBASE_PASSWORD):
         return ""
-
     if _cached_id_token and time.time() < _token_expires_at:
         return _cached_id_token
 
@@ -142,7 +154,7 @@ def push_second_cloud(summary: dict[str, Any]) -> None:
 
 
 # ==============================================================================
-# ฟังก์ชันจัดการภาพด้วย Pillow (ไม่ใช้ cv2 จึงไม่ติด Error libGL.so.1)
+# จัดการภาพและสมองกลตัดสินใจ (Sensor Fusion + State Machine)
 # ==============================================================================
 def make_cam_key(cam: dict[str, Any]) -> str:
     img = cam.get("img", "")
@@ -169,14 +181,79 @@ def encode_jpeg_b64(pil_img: Image.Image, quality: int = 75) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def decide_robot_action(cx: float, area: float) -> str:
-    if cx < -0.20:
-        return "turn_front_left"
-    if cx > 0.20:
-        return "turn_front_right"
-    if area >= PICKUP_AREA_THRESHOLD:
-        return "arm_close"
-    return "forward"
+def get_fresh_ultrasonic(telemetry: Any) -> float | None:
+    """ดึงระยะ Ultrasonic (cm) เฉพาะข้อมูลที่ส่งมาใหม่ไม่เกิน 10 วินาที"""
+    if not isinstance(telemetry, dict):
+        return None
+    ts = telemetry.get("ts", 0)
+    dist = telemetry.get("ultrasonic_cm")
+    if isinstance(dist, (int, float)) and dist > 0 and (time.time() - ts) <= 10:
+        return float(dist)
+    return None
+
+
+def plan_smart_actions(cx: float, area: float, dist_cm: float | None) -> tuple[str, list[str], str]:
+    """
+    คืนค่า (state_name, action_list, reason)
+    ใช้คำสั่งจริงทั้งหมดจาก index.html:
+    - ฐานล้อ: forward, backward, spin_left, spin_right, slide_left, slide_right,
+             slide_front_left, slide_front_right, stop
+    - แขนกล: arm_open, arm_down, arm_close, arm_up
+    """
+    # 1. ประเมินระยะห่าง (ใช้ Ultrasonic ก่อนถ้ามี, ไม่งั้นใช้พื้นที่กรอบภาพ area)
+    if dist_cm is not None:
+        too_close = dist_cm < US_PICK_MIN_CM
+        in_pickup_range = US_PICK_MIN_CM <= dist_cm <= US_PICK_MAX_CM
+        range_info = f"US={dist_cm:.1f}cm"
+    else:
+        too_close = area > PICKUP_AREA_MAX
+        in_pickup_range = PICKUP_AREA_MIN <= area <= PICKUP_AREA_MAX
+        range_info = f"area={area:.4f}"
+
+    # 2. กรณีเข้าใกล้เกินไป -> ถอยหลังตรงเพื่อเปิดระยะให้แขนกลกางได้
+    if too_close:
+        return ("TOO_CLOSE", ["backward"], f"ใกล้เกินไป ({range_info}) -> ถอยจัดระยะ")
+
+    # 3. กรณีอยู่ในระยะคีบพอดีแล้ว
+    if in_pickup_range:
+        # ถ้ายังไม่ตรงกลางแป๊ะ ให้สไลด์ข้าง (Mecanum Strafe) ปรับตำแหน่งโดยไม่เสียระยะ
+        if cx < -CX_CENTER_TOL:
+            return ("FINE_ALIGN", ["slide_left"], f"ระยะได้แล้ว ({range_info}) แต่เบี้ยวซ้าย (cx={cx}) -> สไลด์ซ้าย")
+        if cx > CX_CENTER_TOL:
+            return ("FINE_ALIGN", ["slide_right"], f"ระยะได้แล้ว ({range_info}) แต่เบี้ยวขวา (cx={cx}) -> สไลด์ขวา")
+
+        # ตรงกลาง + ระยะพอดี -> สั่งชุดคำสั่งหยุดและหยิบอัตโนมัติ 5 จังหวะ!
+        pick_sequence = ["stop", "arm_open", "arm_down", "arm_close", "arm_up"]
+        return ("PICK_SEQUENCE", pick_sequence, f"ตรงเป้า ({range_info}, cx={cx}) -> หยุดและคีบอัตโนมัติ")
+
+    # 4. กรณียังอยู่ไกล (ต้องเคลื่อนที่เข้าหาเป้าหมาย)
+    if cx < -CX_SLIDE_TOL:
+        return ("TRACK_SPIN", ["spin_left"], f"เป้าหมายอยู่ซ้ายมาก (cx={cx}) -> หมุนตัวซ้าย")
+    if cx > CX_SLIDE_TOL:
+        return ("TRACK_SPIN", ["spin_right"], f"เป้าหมายอยู่ขวามาก (cx={cx}) -> หมุนตัวขวา")
+
+    if cx < -CX_CENTER_TOL:
+        return ("APPROACH_DIAG", ["slide_front_left"], f"เข้าหาเฉียงซ้าย (cx={cx}, {range_info})")
+    if cx > CX_CENTER_TOL:
+        return ("APPROACH_DIAG", ["slide_front_right"], f"เข้าหาเฉียงขวา (cx={cx}, {range_info})")
+
+    return ("APPROACH_FORWARD", ["forward"], f"ตรงกลางแล้ว เดินหน้าเข้าหา ({range_info})")
+
+
+def dispatch_actions(actions: list[str], label: str, state_name: str, now_sec: int) -> None:
+    for idx, act in enumerate(actions):
+        fb_post(
+            "/commands/pending",
+            {
+                "action": act,
+                "text": f"ai_{state_name.lower()}:{label}",
+                "source": "cloud_vision",
+                "ts": now_sec,
+            },
+        )
+        # เว้นจังหวะสั้นๆ ระหว่างชุดคำสั่งแขนกลเพื่อให้บอร์ด Gateway รับเรียงตามลำดับไม่ชนกัน
+        if idx < len(actions) - 1:
+            time.sleep(0.35)
 
 
 def main() -> None:
@@ -190,6 +267,8 @@ def main() -> None:
 
     last_cam_key = ""
     last_cmd_ts = 0.0
+    holding_until = 0.0  # หน่วงเวลาหลังสั่งคีบเสร็จ ป้องกันสั่งคีบซ้ำทันที
+    lost_frames = 0
 
     while True:
         try:
@@ -220,7 +299,6 @@ def main() -> None:
                             x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
                             label = model.names.get(cls_id, str(cls_id))
 
-                            # วาดกรอบสี่เหลี่ยมสีเขียวและป้ายชื่อด้วย Pillow
                             draw.rectangle([x1, y1, x2, y2], outline=(16, 185, 129), width=3)
                             text_y = max(4, y1 - 16)
                             draw.rectangle(
@@ -248,16 +326,29 @@ def main() -> None:
                                 }
 
                         now_sec = int(time.time())
+                        telemetry = fb_get(f"/telemetry/latest/{TELEMETRY_NODE_ID}")
+                        dist_cm = get_fresh_ultrasonic(telemetry)
+
                         if best_det is None:
+                            lost_frames += 1
                             det_payload = {
                                 "found": False,
+                                "state": "SEARCHING" if AUTO_SEARCH_ENABLED else "IDLE",
                                 "infer_ms": infer_ms,
                                 "done_at": now_sec,
                                 "src_key": src_key,
                             }
                         else:
+                            lost_frames = 0
+                            state_name, actions, reason = plan_smart_actions(
+                                best_det["cx"], best_det["area"], dist_cm
+                            )
                             det_payload = {
                                 **best_det,
+                                "state": state_name,
+                                "planned_actions": actions,
+                                "reason": reason,
+                                "ultrasonic_cm": dist_cm,
                                 "infer_ms": infer_ms,
                                 "done_at": now_sec,
                                 "src_key": src_key,
@@ -276,29 +367,36 @@ def main() -> None:
                                 },
                             )
 
-                        if (
-                            AUTO_CONTROL_ENABLED
-                            and best_det is not None
-                            and (time.time() - last_cmd_ts) >= 1.2
-                        ):
-                            action = decide_robot_action(best_det["cx"], best_det["area"])
-                            fb_post(
-                                "/commands/pending",
-                                {
-                                    "action": action,
-                                    "text": f"ai_auto:{best_det['label']}",
-                                    "source": "cloud_vision",
-                                    "ts": now_sec,
-                                },
-                            )
-                            last_cmd_ts = time.time()
-                            print(
-                                f"[AI Action] เจอ {best_det['label']} (cx={best_det['cx']}, area={best_det['area']}) -> สั่ง {action}"
-                            )
+                        # ตรวจสอบความปลอดภัย (E-Stop) ก่อนส่งคำสั่งทุกครั้ง
+                        gw_status = fb_get("/status/gateway")
+                        is_estop = isinstance(gw_status, dict) and bool(gw_status.get("estop"))
+
+                        now_mono = time.time()
+                        if AUTO_CONTROL_ENABLED and not is_estop and now_mono >= holding_until:
+                            if best_det is not None and (now_mono - last_cmd_ts) >= CMD_COOLDOWN_SEC:
+                                state_name = det_payload["state"]
+                                actions = det_payload["planned_actions"]
+                                dispatch_actions(actions, best_det["label"], state_name, now_sec)
+                                last_cmd_ts = time.time()
+
+                                if state_name == "PICK_SEQUENCE":
+                                    # พัก 6 วินาทีหลังสั่งคีบเสร็จ เพื่อให้แขนกลทำงานครบและไม่คีบซ้ำ
+                                    holding_until = time.time() + 6.0
+                                    print(f"[AI PICK] {det_payload['reason']} -> ส่งชุดคำสั่ง {actions} (พัก 6 วิ)")
+                                else:
+                                    print(f"[AI Action] {det_payload['reason']} -> {actions[0]}")
+
+                            elif (
+                                best_det is None
+                                and AUTO_SEARCH_ENABLED
+                                and lost_frames >= 3
+                                and (now_mono - last_cmd_ts) >= 1.5
+                            ):
+                                dispatch_actions(["spin_right"], "search", "SEARCHING", now_sec)
+                                last_cmd_ts = time.time()
+                                print("[AI Search] ไม่พบเป้าหมาย -> หมุนหา (spin_right)")
                         else:
-                            print(
-                                f"[AI Processed] found={det_payload['found']} ({infer_ms} ms)"
-                            )
+                            print(f"[AI Processed] found={det_payload['found']} ({infer_ms} ms)")
 
                         push_second_cloud(det_payload)
                         last_cam_key = src_key
