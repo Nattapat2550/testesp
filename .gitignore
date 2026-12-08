@@ -1,8 +1,7 @@
 # Firebase key — ห้ามขึ้น GitHub เด็ดขาด
-serviceAccountKey.json
-*serviceAccount*.json
+*[Ss]ervice[Aa]ccount*.json
 *-firebase-adminsdk-*.json
-/worker_config.json
+worker_config.json
 
 # Python
 __pycache__/
@@ -11,6 +10,8 @@ __pycache__/
 .venv/
 venv/
 .env
+.env.*
+!.env.example
 wifi_secrets.h
 pickup-activity.sqlite3
 pickup-activity.sqlite3-*

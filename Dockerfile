@@ -15,6 +15,6 @@ COPY requirements.lock .
 RUN pip install --no-cache-dir --only-binary :all: --require-hashes -r requirements.lock
 
 COPY best.pt .
-COPY vision_worker.py .
+COPY vision_worker.py firebase_http.py ./
 
 CMD ["python", "vision_worker.py"]
